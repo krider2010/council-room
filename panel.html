@@ -28,6 +28,11 @@
             placeholder="Filter rooms…"
             autocomplete="off"
           />
+          <div id="roomStatusFilter" class="cr-status-tabs" role="tablist" aria-label="Filter rooms by status">
+            <button type="button" class="cr-status-tab is-active" data-status="all">All</button>
+            <button type="button" class="cr-status-tab" data-status="open">Open</button>
+            <button type="button" class="cr-status-tab" data-status="closed">Closed</button>
+          </div>
         </div>
         <div id="roomList" class="cr-room-list"></div>
       </aside>
@@ -311,14 +316,20 @@
           <div class="cr-dc-shifts"></div>
         </div>
 
+        <div class="cr-dc-handoffs" hidden></div>
+
         <div class="cr-dc-actions">
-          <button type="button" class="werk-btn werk-btn-ghost cr-btn-sm cr-dc-copy-btn">
-            <werk-icon name="copy" size="13"></werk-icon>
-            <span>Copy Markdown</span>
+          <button type="button" class="werk-btn werk-btn-primary cr-btn-sm cr-dc-act-btn">
+            <werk-icon name="zap" size="13"></werk-icon>
+            <span>Act on Decision</span>
           </button>
           <button type="button" class="werk-btn werk-btn-ghost cr-btn-sm cr-dc-synth-btn">
             <werk-icon name="sparkles" size="13"></werk-icon>
             <span>Synthesize Brief</span>
+          </button>
+          <button type="button" class="werk-btn werk-btn-ghost cr-btn-sm cr-dc-copy-btn">
+            <werk-icon name="copy" size="13"></werk-icon>
+            <span>Copy Markdown</span>
           </button>
         </div>
       </section>

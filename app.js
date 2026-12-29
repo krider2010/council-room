@@ -12,6 +12,7 @@
     maxSeats: 6,
     showNewForm: false,
     roomFilter: '',
+    roomStatusFilter: 'all',
     // New Room form state
     draftMode: 'decision',
     draftAccess: 'text-only',
@@ -30,6 +31,7 @@
     roomSidebar: document.getElementById('roomSidebar'),
     sidebarNewBtn: document.getElementById('sidebarNewBtn'),
     roomFilterInput: document.getElementById('roomFilterInput'),
+    roomStatusFilter: document.getElementById('roomStatusFilter'),
     roomList: document.getElementById('roomList'),
     errorBanner: document.getElementById('errorBanner'),
     newRoomCard: document.getElementById('newRoomCard'),
@@ -587,16 +589,31 @@
 
   // --- Rendering Rooms & Decision Card ---
   function renderRoomLists() {
-    // Room list
+    if (els.roomStatusFilter) {
+      const totalCount = state.rooms.length;
+      const openCount = state.rooms.filter((r) => r.status !== 'closed').length;
+      const closedCount = state.rooms.filter((r) => r.status === 'closed').length;
+      els.roomStatusFilter.querySelectorAll('.cr-status-tab').forEach((tab) => {
+        const s = tab.dataset.status;
+        tab.classList.toggle('is-active', s === state.roomStatusFilter);
+        if (s === 'all') tab.textContent = `All (${totalCount})`;
+        if (s === 'open') tab.textContent = `Open (${openCount})`;
+        if (s === 'closed') tab.textContent = `Closed (${closedCount})`;
+      });
+    }
+
     const q = state.roomFilter.trim().toLowerCase();
-    const filtered = q
-      ? state.rooms.filter(
-          (r) =>
-            r.topic.toLowerCase().includes(q) ||
-            (r.mode || '').toLowerCase().includes(q) ||
-            (r.decision?.outcomeLabel || '').toLowerCase().includes(q)
-        )
-      : state.rooms;
+    const filtered = state.rooms.filter((r) => {
+      if (state.roomStatusFilter === 'open' && r.status === 'closed') return false;
+      if (state.roomStatusFilter === 'closed' && r.status !== 'closed') return false;
+      if (!q) return true;
+      return (
+        r.topic.toLowerCase().includes(q) ||
+        (r.mode || '').toLowerCase().includes(q) ||
+        (r.status || '').toLowerCase().includes(q) ||
+        (r.decision?.outcomeLabel || '').toLowerCase().includes(q)
+      );
+    });
 
     els.roomList.innerHTML = '';
     if (filtered.length === 0) {
@@ -611,21 +628,42 @@
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'cr-room-item';
+      if (r.status === 'closed') btn.classList.add('is-closed');
       if (r.id === state.selectedRoomId && !state.showNewForm) btn.classList.add('is-active');
+
+      const head = document.createElement('div');
+      head.className = 'cr-room-item-head';
 
       const topic = document.createElement('div');
       topic.className = 'cr-room-item-topic';
       topic.textContent = r.topic;
+
+      const pill = document.createElement('span');
+      pill.className = 'cr-room-pill';
+      if (r.running) {
+        pill.classList.add('is-running');
+        pill.innerHTML = '<span class="cr-room-pill-dot"></span>Running';
+      } else if (r.status === 'closed') {
+        pill.classList.add('is-closed');
+        pill.textContent = 'Closed';
+      } else {
+        pill.classList.add('is-open');
+        pill.innerHTML = '<span class="cr-room-pill-dot"></span>Open';
+      }
+      head.append(topic, pill);
 
       const meta = document.createElement('div');
       meta.className = 'cr-room-item-meta';
       const left = document.createElement('span');
       left.textContent = `${r.mode || 'decision'} · R${r.round}/${r.maxRounds}`;
       const right = document.createElement('span');
-      right.textContent = r.running ? 'Running…' : r.decision?.outcomeLabel || r.status;
+      const hasHandoff = Array.isArray(r.handoffs) && r.handoffs.length > 0;
+      right.textContent = hasHandoff
+        ? `${r.decision?.outcomeLabel ? r.decision.outcomeLabel + ' · ' : ''}Acted`
+        : r.decision?.outcomeLabel || '';
       meta.append(left, right);
 
-      btn.append(topic, meta);
+      btn.append(head, meta);
       btn.addEventListener('click', () => {
         state.selectedRoomId = r.id;
         state.showNewForm = false;
@@ -806,7 +844,44 @@
       });
     }
 
+    // Handoff trail
+    const handoffsBox = card.querySelector('.cr-dc-handoffs');
+    if (handoffsBox && Array.isArray(room.handoffs) && room.handoffs.length > 0) {
+      handoffsBox.hidden = false;
+      room.handoffs.slice(-3).reverse().forEach((h) => {
+        const row = document.createElement('div');
+        row.className = 'cr-dc-handoff-row';
+        const info = document.createElement('span');
+        const verb = h.action === 'tasks' ? 'Tasks launched' : 'Execution launched';
+        info.textContent = `${verb} in ${h.workspaceName}`;
+        row.appendChild(info);
+        if (h.threadId) {
+          const link = document.createElement('a');
+          link.className = 'cr-dc-handoff-link';
+          link.href = `werk://thread/${h.threadId}`;
+          link.textContent = 'Open thread →';
+          row.appendChild(link);
+        }
+        handoffsBox.appendChild(row);
+      });
+    }
+
     // Actions
+    const actBtn = card.querySelector('.cr-dc-act-btn');
+    if (actBtn) {
+      actBtn.disabled = room.messages.length === 0 || Boolean(room.running);
+      actBtn.addEventListener('click', async () => {
+        try {
+          showError('');
+          await rpc('actOnDecision', {
+            roomId: room.id,
+          });
+        } catch (err) {
+          showError(err?.message || String(err));
+        }
+      });
+    }
+
     const copyBtn = card.querySelector('.cr-dc-copy-btn');
     copyBtn.addEventListener('click', () => copyToClipboard(dec.markdown || '', copyBtn));
 
@@ -1136,6 +1211,15 @@
     state.roomFilter = els.roomFilterInput.value;
     renderRoomLists();
   });
+
+  if (els.roomStatusFilter) {
+    els.roomStatusFilter.addEventListener('click', (e) => {
+      const tab = e.target.closest('.cr-status-tab');
+      if (!tab) return;
+      state.roomStatusFilter = tab.dataset.status || 'all';
+      renderRoomLists();
+    });
+  }
 
   els.modeSelector.addEventListener('click', (e) => {
     const btn = e.target.closest('.cr-mode-btn');

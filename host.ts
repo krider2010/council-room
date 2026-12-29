@@ -130,6 +130,15 @@ interface Room {
   autoRunning?: boolean;
   activeSeats?: string[];
   decision?: DecisionSummary;
+  handoffs?: Array<{
+    id: string;
+    action: 'execute' | 'tasks';
+    mode: 'draft' | 'launch';
+    workspaceId: string;
+    workspaceName: string;
+    threadId?: string;
+    at: number;
+  }>;
 }
 
 interface RoomRunController {
@@ -1848,6 +1857,47 @@ export default {
       ].join('\n');
     };
 
+    const buildActionPrompt = (room: Room, action: 'execute' | 'tasks'): string => {
+      const decision = room.decision || computeDecisionState(room);
+      const validMessages = room.messages.filter((m) => !m.error);
+      const transcript =
+        validMessages.length === 0
+          ? '(No messages recorded yet.)'
+          : validMessages
+              .map((m) => {
+                const meta: string[] = [`R${m.round || 1}`];
+                if (m.position) meta.push(`Position: ${m.position}`);
+                if (m.condition) meta.push(`Condition: ${m.condition}`);
+                if (m.blocker) meta.push(`Blocker: ${m.blocker}`);
+                return `### ${m.sender} (${meta.join(' | ')})\n${m.text}`;
+              })
+              .join('\n\n');
+
+      const directive =
+        action === 'tasks'
+          ? [
+              `Turn the following Council Room decision into concrete, actionable tasks/issues.`,
+              `- Use the task tracker connected in this workspace (e.g. Linear, Todoist, or GitHub Issues) if appropriate, or produce a clean ready-to-file task breakdown if no tracker applies.`,
+              `- Encode every listed Condition and Blocker as explicit acceptance criteria or prerequisites.`,
+              `- If the council ended in a split decision or has unresolved blockers, flag them clearly before creating irreversible items.`,
+            ]
+          : [
+              `Act on the following Council Room decision and get it done.`,
+              `- Do NOT just summarize the debate. Execute the chosen direction directly in this workspace (implement changes, run checks, or carry out the concrete next steps).`,
+              `- Treat every listed Condition and Blocker as mandatory acceptance criteria.`,
+              `- If the council ended in a split decision or an unresolved blocker prevents proceeding safely, ask one brief tie-break question before making irreversible changes.`,
+            ];
+
+      return [
+        ...directive,
+        ``,
+        decision.markdown,
+        ``,
+        `## Supporting Transcript`,
+        transcript,
+      ].join('\n');
+    };
+
     // --- Bot Trigger & Prompt Extension ---
     const unregTrigger = ctx.triggers.register({
       id: 'round_complete',
@@ -2205,6 +2255,133 @@ export default {
         workspaceId: targetWorkspaceId,
       });
       return { ok: true, workspaceId: targetWorkspaceId };
+    });
+
+    ctx.rpc.handle('actOnDecision', async (payload: any) => {
+      const room = getRoom(payload?.roomId);
+      if (!room) throw new Error(`Room not found: ${payload?.roomId}`);
+
+      const explicitFromPayload = resolveExplicitWorkspaceId(payload?.workspaceId);
+      const targetWorkspaceId =
+        explicitFromPayload ||
+        (await pickWorkspaceInteractively(
+          'Act on Decision',
+          `Choose which workspace should execute "${room.topic}":`,
+          room.workspaceId
+        ));
+      if (!targetWorkspaceId) {
+        return { ok: false, cancelled: true };
+      }
+
+      const modePick = await ctx.ui.pick({
+        title: 'How should we act on this decision?',
+        placeholder: 'Choose draft vs. launch immediately',
+        items: [
+          {
+            id: 'draft-execute',
+            label: 'Draft & review: Execute / Implement',
+            description: 'Opens a pre-filled execution thread so you can tweak or add a tie-break note before sending',
+          },
+          {
+            id: 'launch-execute',
+            label: 'Launch now: Execute / Implement',
+            description: 'Starts a new agent thread working on the decision right away (keeps room open)',
+          },
+          {
+            id: 'launch-execute-close',
+            label: 'Launch & close room: Execute / Implement',
+            description: 'Starts the execution thread right away and marks this Council Room closed',
+          },
+          {
+            id: 'draft-tasks',
+            label: 'Draft & review: Break into tasks / issues',
+            description: 'Opens a pre-filled draft to turn the decision and conditions into tracked tasks',
+          },
+          {
+            id: 'launch-tasks',
+            label: 'Launch now: Break into tasks / issues',
+            description: 'Starts an agent thread to create tasks/issues from the decision right away',
+          },
+        ],
+      });
+
+      const chosenId =
+        typeof modePick === 'string'
+          ? modePick
+          : modePick && typeof modePick === 'object' && 'id' in modePick
+            ? String((modePick as any).id)
+            : null;
+      if (!chosenId) {
+        return { ok: false, cancelled: true };
+      }
+
+      const action: 'execute' | 'tasks' = chosenId.includes('tasks') ? 'tasks' : 'execute';
+      const shouldLaunch = chosenId.startsWith('launch-');
+      const shouldClose = chosenId.endsWith('-close');
+      const prompt = buildActionPrompt(room, action);
+      const wsName =
+        listWorkspacesSafe().find((w) => w.id === targetWorkspaceId)?.name || targetWorkspaceId;
+
+      if (!shouldLaunch) {
+        ctx.threads.draft({
+          prompt,
+          workspaceId: targetWorkspaceId,
+        });
+        return { ok: true, mode: 'draft', action, workspaceId: targetWorkspaceId };
+      }
+
+      const shortTopic =
+        room.topic.length > 48 ? `${room.topic.slice(0, 48).trim()}…` : room.topic;
+      const prefix = action === 'tasks' ? 'Tasks' : 'Act';
+      const created = await ctx.threads.create({
+        title: `${prefix}: ${shortTopic}`,
+        workspaceId: targetWorkspaceId,
+      });
+      const threadId = created?.id || created?.threadId;
+      if (!threadId) {
+        throw new Error('Could not create execution thread');
+      }
+
+      // Deliver without blocking the UI RPC
+      Promise.resolve(ctx.threads.deliver(threadId, prompt)).catch((err: any) => {
+        ctx.log.warn(`actOnDecision deliver failed for ${threadId}: ${err?.message || err}`);
+      });
+
+      const handoff = {
+        id: `ho_${Date.now().toString(36)}`,
+        action,
+        mode: 'launch' as const,
+        workspaceId: targetWorkspaceId,
+        workspaceName: wsName,
+        threadId,
+        at: Date.now(),
+      };
+      if (!Array.isArray(room.handoffs)) room.handoffs = [];
+      room.handoffs.push(handoff);
+      if (shouldClose) {
+        room.status = 'closed';
+      }
+      room.updatedAt = Date.now();
+      saveRooms();
+      pushState();
+
+      try {
+        ctx.ui.notify({
+          title: `Started "${prefix}: ${shortTopic}"`,
+          message: `Running in ${wsName}${shouldClose ? ' · Council Room closed' : ''}`,
+        });
+      } catch {
+        // ignore if notify unavailable
+      }
+
+      return {
+        ok: true,
+        mode: 'launch',
+        action,
+        workspaceId: targetWorkspaceId,
+        threadId,
+        closed: shouldClose,
+      };
     });
 
     // --- Rail Page & Command (full-page workspace only) ---
