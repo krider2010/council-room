@@ -88,51 +88,72 @@ body {
   letter-spacing: normal;
 }
 
+.cr-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.cr-seat-count {
+  font-size: 11px;
+  color: var(--color-muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .cr-seat-list {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 
 .cr-seat-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 6px 8px;
+  gap: 6px;
+  padding: 5px 8px;
   border-radius: var(--radius-control);
   background: var(--color-surface-soft);
   border: 1px solid var(--color-hairline);
+  min-width: 0;
 }
 
-.cr-seat-info {
+.cr-seat-main {
   min-width: 0;
   display: flex;
-  flex-direction: column;
-  gap: 1px;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
 }
 
 .cr-seat-label {
   font-weight: 600;
   font-size: 12px;
   color: var(--color-ink);
-}
-
-.cr-seat-id {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--color-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.cr-provider-tag {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-strong);
+  color: var(--color-muted);
+  border: 1px solid var(--color-hairline);
+}
+
 .cr-seat-remove {
+  flex-shrink: 0;
   border: none;
   background: transparent;
   color: var(--color-muted);
   cursor: pointer;
-  padding: 2px 6px;
+  padding: 1px 5px;
   border-radius: var(--radius-xs);
   font-size: 14px;
   line-height: 1;
@@ -143,54 +164,128 @@ body {
   background: var(--color-error-soft);
 }
 
-.cr-preset-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
+.cr-combobox {
+  position: relative;
   margin-top: 2px;
 }
 
-.cr-preset-chip {
-  font-size: 11px;
-  padding: 3px 8px;
-  border-radius: var(--radius-pill);
+.cr-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.cr-search-icon {
+  position: absolute;
+  left: 9px;
+  color: var(--color-muted);
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+}
+
+.cr-search-input {
+  width: 100%;
+  padding-left: 28px !important;
+  font-size: 12px;
+}
+
+.cr-dropdown {
+  margin-top: 4px;
+  max-height: 196px;
+  overflow-y: auto;
+  border-radius: var(--radius-control);
+  background: var(--color-surface-card);
   border: 1px solid var(--color-hairline-strong);
-  background: var(--color-surface);
-  color: var(--color-body);
-  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
-.cr-preset-chip:hover {
-  border-color: var(--color-primary);
+.cr-dropdown-item {
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
   color: var(--color-ink);
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: inherit;
 }
 
-.cr-preset-chip:disabled {
-  opacity: 0.45;
+.cr-dropdown-item:hover,
+.cr-dropdown-item.is-active {
+  background: var(--color-selected);
+}
+
+.cr-dropdown-item.is-added {
+  opacity: 0.55;
   cursor: default;
 }
 
-.cr-custom-seat {
+.cr-dropdown-top {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 6px;
-  margin-top: 2px;
-}
-
-.cr-custom-input {
-  flex: 1;
   min-width: 0;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
 }
 
-.cr-rounds-field input {
-  width: 90px;
+.cr-dropdown-name {
+  font-weight: 600;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cr-dropdown-id {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--color-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cr-dropdown-empty {
+  padding: 8px;
+  font-size: 11.5px;
+  color: var(--color-muted);
+  text-align: center;
+}
+
+.cr-form-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+.cr-rounds-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cr-rounds-input {
+  width: 58px;
+  text-align: center;
 }
 
 .cr-form-actions {
   display: flex;
   gap: 6px;
   align-items: center;
+  margin-left: auto;
 }
 
 .cr-error-banner {

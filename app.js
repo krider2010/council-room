@@ -6,9 +6,11 @@
     rooms: [],
     selectedRoomId: null,
     settings: { maxRounds: 3 },
-    presets: [],
+    catalog: [],
     draftSeats: [],
     showNewForm: false,
+    dropdownOpen: false,
+    activeIndex: 0,
   };
 
   const els = {
@@ -17,10 +19,11 @@
     newRoomCard: document.getElementById('newRoomCard'),
     newRoomForm: document.getElementById('newRoomForm'),
     topicInput: document.getElementById('topicInput'),
+    seatCount: document.getElementById('seatCount'),
     seatList: document.getElementById('seatList'),
-    presetRow: document.getElementById('presetRow'),
-    customModelInput: document.getElementById('customModelInput'),
-    addCustomBtn: document.getElementById('addCustomBtn'),
+    modelCombobox: document.getElementById('modelCombobox'),
+    modelSearchInput: document.getElementById('modelSearchInput'),
+    modelDropdown: document.getElementById('modelDropdown'),
     maxRoundsInput: document.getElementById('maxRoundsInput'),
     cancelNewBtn: document.getElementById('cancelNewBtn'),
     errorBanner: document.getElementById('errorBanner'),
@@ -59,9 +62,20 @@
     }
   }
 
+  function providerFromModelId(modelId) {
+    const known = state.catalog.find((m) => m.modelId === modelId);
+    if (known?.provider) return known.provider;
+    const id = String(modelId || '');
+    if (id.startsWith('claude-subscription/')) return 'Claude';
+    if (id.startsWith('chatgpt-subscription/')) return 'ChatGPT';
+    if (id.startsWith('openrouter/')) return 'OpenRouter';
+    const first = id.split('/')[0];
+    return first ? first.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Custom';
+  }
+
   function labelFromModelId(modelId) {
-    const preset = state.presets.find((p) => p.modelId === modelId);
-    if (preset) return preset.label;
+    const known = state.catalog.find((m) => m.modelId === modelId);
+    if (known) return known.label;
     const last = String(modelId || '').split('/').pop() || modelId;
     return last.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()).trim() || modelId;
   }
@@ -84,11 +98,56 @@
     }
   }
 
+  function getFilteredCatalog(rawQuery) {
+    const q = String(rawQuery || '').trim().toLowerCase();
+    const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+    const selectedIds = new Set(state.draftSeats.map((s) => s.modelId));
+
+    const matches = state.catalog
+      .map((item) => {
+        const haystack = `${item.label} ${item.provider} ${item.modelId}`.toLowerCase();
+        const added = selectedIds.has(item.modelId);
+        if (tokens.length === 0) {
+          return { ...item, added, score: added ? 10 : 0 };
+        }
+        if (!tokens.every((t) => haystack.includes(t))) return null;
+        const startsName = item.label.toLowerCase().startsWith(q) ? 0 : 1;
+        const inName = item.label.toLowerCase().includes(q) ? 0 : 1;
+        return { ...item, added, score: (added ? 20 : 0) + startsName * 2 + inName };
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.score - b.score);
+
+    const exactExists = matches.some((m) => m.modelId.toLowerCase() === q);
+    const trimmed = String(rawQuery || '').trim();
+    if (trimmed && !exactExists && (trimmed.includes('/') || matches.length === 0)) {
+      matches.push({
+        label: `Use custom ID "${trimmed}"`,
+        provider: trimmed.includes('/') ? providerFromModelId(trimmed) : 'Custom',
+        modelId: trimmed,
+        added: selectedIds.has(trimmed),
+        isCustom: true,
+      });
+    }
+
+    return matches;
+  }
+
+  function setDropdownOpen(open) {
+    state.dropdownOpen = Boolean(open) && state.draftSeats.length < MAX_SEATS;
+    els.modelDropdown.hidden = !state.dropdownOpen;
+    els.modelSearchInput.setAttribute('aria-expanded', state.dropdownOpen ? 'true' : 'false');
+    if (state.dropdownOpen) {
+      renderModelDropdown();
+    }
+  }
+
   function addDraftSeat(modelId, label) {
     const trimmed = String(modelId || '').trim();
     if (!trimmed) return;
     if (state.draftSeats.length >= MAX_SEATS) {
       showError(`Maximum ${MAX_SEATS} seats per room.`);
+      setDropdownOpen(false);
       return;
     }
     if (state.draftSeats.some((s) => s.modelId === trimmed)) return;
@@ -97,36 +156,124 @@
       modelId: trimmed,
       label: label || labelFromModelId(trimmed),
     });
+    els.modelSearchInput.value = '';
+    state.activeIndex = 0;
     renderSeatPicker();
+    if (state.draftSeats.length >= MAX_SEATS) {
+      setDropdownOpen(false);
+    } else if (state.dropdownOpen) {
+      renderModelDropdown();
+    }
   }
 
   function removeDraftSeat(modelId) {
     state.draftSeats = state.draftSeats.filter((s) => s.modelId !== modelId);
     renderSeatPicker();
+    if (state.dropdownOpen) renderModelDropdown();
+  }
+
+  function renderModelDropdown() {
+    const items = getFilteredCatalog(els.modelSearchInput.value);
+    els.modelDropdown.innerHTML = '';
+
+    if (items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'cr-dropdown-empty';
+      empty.textContent = 'No matching models. Type a full Werk model ID to add it.';
+      els.modelDropdown.appendChild(empty);
+      return;
+    }
+
+    const selectableIndices = items
+      .map((item, idx) => (!item.added ? idx : -1))
+      .filter((idx) => idx >= 0);
+
+    if (selectableIndices.length > 0 && !selectableIndices.includes(state.activeIndex)) {
+      state.activeIndex = selectableIndices[0];
+    }
+
+    items.forEach((item, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.role = 'option';
+      btn.className = 'cr-dropdown-item';
+      if (item.added) btn.classList.add('is-added');
+      if (idx === state.activeIndex && !item.added) btn.classList.add('is-active');
+      btn.disabled = item.added;
+
+      const top = document.createElement('div');
+      top.className = 'cr-dropdown-top';
+
+      const name = document.createElement('span');
+      name.className = 'cr-dropdown-name';
+      name.textContent = item.label;
+
+      const tag = document.createElement('span');
+      tag.className = 'cr-provider-tag';
+      tag.textContent = item.added ? 'Added' : item.provider;
+
+      top.appendChild(name);
+      top.appendChild(tag);
+
+      const idEl = document.createElement('span');
+      idEl.className = 'cr-dropdown-id';
+      idEl.textContent = item.isCustom ? 'Custom Werk model ID' : item.modelId;
+
+      btn.appendChild(top);
+      btn.appendChild(idEl);
+
+      btn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        if (item.added) return;
+        addDraftSeat(item.modelId, item.isCustom ? labelFromModelId(item.modelId) : item.label);
+      });
+
+      btn.addEventListener('mouseenter', () => {
+        if (item.added) return;
+        state.activeIndex = idx;
+        for (const el of els.modelDropdown.querySelectorAll('.cr-dropdown-item')) {
+          el.classList.remove('is-active');
+        }
+        btn.classList.add('is-active');
+      });
+
+      els.modelDropdown.appendChild(btn);
+    });
   }
 
   function renderSeatPicker() {
+    els.seatCount.textContent = `${state.draftSeats.length}/${MAX_SEATS}`;
+    els.modelSearchInput.disabled = state.draftSeats.length >= MAX_SEATS;
+    els.modelSearchInput.placeholder =
+      state.draftSeats.length >= MAX_SEATS
+        ? `Max ${MAX_SEATS} seats reached`
+        : 'Search models (Fable, Grok, DeepSeek…)';
+
     els.seatList.innerHTML = '';
     if (state.draftSeats.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'cr-muted';
-      empty.textContent = 'Pick at least one model below.';
+      empty.textContent = 'Search below to add 1–6 models.';
       els.seatList.appendChild(empty);
     } else {
       for (const seat of state.draftSeats) {
         const row = document.createElement('div');
         row.className = 'cr-seat-row';
+        row.title = seat.modelId;
 
-        const info = document.createElement('div');
-        info.className = 'cr-seat-info';
+        const main = document.createElement('div');
+        main.className = 'cr-seat-main';
+
         const lbl = document.createElement('span');
         lbl.className = 'cr-seat-label';
         lbl.textContent = seat.label;
-        const idEl = document.createElement('span');
-        idEl.className = 'cr-seat-id';
-        idEl.textContent = seat.modelId;
-        info.appendChild(lbl);
-        info.appendChild(idEl);
+
+        const tag = document.createElement('span');
+        tag.className = 'cr-provider-tag';
+        tag.textContent = providerFromModelId(seat.modelId);
+
+        main.appendChild(lbl);
+        main.appendChild(tag);
 
         const removeBtn = document.createElement('button');
         removeBtn.type = 'button';
@@ -135,22 +282,10 @@
         removeBtn.textContent = '×';
         removeBtn.addEventListener('click', () => removeDraftSeat(seat.modelId));
 
-        row.appendChild(info);
+        row.appendChild(main);
         row.appendChild(removeBtn);
         els.seatList.appendChild(row);
       }
-    }
-
-    els.presetRow.innerHTML = '';
-    for (const preset of state.presets) {
-      const already = state.draftSeats.some((s) => s.modelId === preset.modelId);
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = 'cr-preset-chip';
-      chip.textContent = already ? `✓ ${preset.label}` : `+ ${preset.label}`;
-      chip.disabled = already || state.draftSeats.length >= MAX_SEATS;
-      chip.addEventListener('click', () => addDraftSeat(preset.modelId, preset.label));
-      els.presetRow.appendChild(chip);
     }
   }
 
@@ -271,7 +406,11 @@
       const data = await api.rpc('getState');
       state.rooms = Array.isArray(data.rooms) ? data.rooms : [];
       state.settings = data.settings || state.settings;
-      state.presets = Array.isArray(data.presets) ? data.presets : [];
+      state.catalog = Array.isArray(data.catalog)
+        ? data.catalog
+        : Array.isArray(data.presets)
+          ? data.presets
+          : [];
       if (state.draftSeats.length === 0 && Array.isArray(data.defaultSeats)) {
         state.draftSeats = data.defaultSeats.map((s) => ({
           modelId: s.modelId,
@@ -307,17 +446,61 @@
     render();
   });
 
-  els.addCustomBtn.addEventListener('click', () => {
-    const val = els.customModelInput.value.trim();
-    if (!val) return;
-    addDraftSeat(val);
-    els.customModelInput.value = '';
+  els.modelSearchInput.addEventListener('focus', () => {
+    state.activeIndex = 0;
+    setDropdownOpen(true);
   });
 
-  els.customModelInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
+  els.modelSearchInput.addEventListener('input', () => {
+    state.activeIndex = 0;
+    setDropdownOpen(true);
+  });
+
+  els.modelSearchInput.addEventListener('keydown', (e) => {
+    const items = getFilteredCatalog(els.modelSearchInput.value);
+    const selectable = items
+      .map((item, idx) => (!item.added ? idx : -1))
+      .filter((idx) => idx >= 0);
+
+    if (e.key === 'ArrowDown') {
       e.preventDefault();
-      els.addCustomBtn.click();
+      if (!state.dropdownOpen) {
+        setDropdownOpen(true);
+        return;
+      }
+      if (selectable.length === 0) return;
+      const pos = selectable.indexOf(state.activeIndex);
+      state.activeIndex = selectable[(pos + 1) % selectable.length];
+      renderModelDropdown();
+      els.modelDropdown.querySelector('.cr-dropdown-item.is-active')?.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (selectable.length === 0) return;
+      const pos = selectable.indexOf(state.activeIndex);
+      state.activeIndex = selectable[(pos - 1 + selectable.length) % selectable.length];
+      renderModelDropdown();
+      els.modelDropdown.querySelector('.cr-dropdown-item.is-active')?.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (!state.dropdownOpen) {
+        setDropdownOpen(true);
+        return;
+      }
+      const chosen = items[state.activeIndex] || items[selectable[0]];
+      if (chosen && !chosen.added) {
+        addDraftSeat(chosen.modelId, chosen.isCustom ? labelFromModelId(chosen.modelId) : chosen.label);
+      }
+    } else if (e.key === 'Escape') {
+      if (state.dropdownOpen) {
+        e.preventDefault();
+        setDropdownOpen(false);
+      }
+    }
+  });
+
+  document.addEventListener('mousedown', (e) => {
+    if (state.dropdownOpen && !els.modelCombobox.contains(e.target)) {
+      setDropdownOpen(false);
     }
   });
 
@@ -345,6 +528,9 @@
       });
       els.topicInput.value = '';
       state.showNewForm = false;
+      if (Array.isArray(res?.catalog)) {
+        state.catalog = res.catalog;
+      }
       if (res?.room) {
         upsertRoom(res.room);
         state.selectedRoomId = res.room.id;

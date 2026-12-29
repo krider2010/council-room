@@ -33,30 +33,39 @@
           </label>
 
           <div class="cr-field">
-            <span class="cr-label">Model seats <small class="cr-muted">(1–6 Werk models)</small></span>
+            <div class="cr-label-row">
+              <span class="cr-label">Model seats</span>
+              <span id="seatCount" class="cr-seat-count">0/6</span>
+            </div>
             <div id="seatList" class="cr-seat-list"></div>
 
-            <div class="cr-preset-row" id="presetRow"></div>
-
-            <div class="cr-custom-seat">
-              <input
-                id="customModelInput"
-                type="text"
-                class="werk-input cr-custom-input"
-                placeholder="Add any Werk model ID (e.g. openrouter/x-ai/grok-4.7)"
-              />
-              <button id="addCustomBtn" type="button" class="werk-btn">Add</button>
+            <div class="cr-combobox" id="modelCombobox">
+              <div class="cr-search-wrap">
+                <werk-icon name="search" size="13" class="cr-search-icon"></werk-icon>
+                <input
+                  id="modelSearchInput"
+                  type="text"
+                  class="werk-input cr-search-input"
+                  placeholder="Search models (Fable, Grok, DeepSeek…)"
+                  autocomplete="off"
+                  role="combobox"
+                  aria-expanded="false"
+                  aria-controls="modelDropdown"
+                />
+              </div>
+              <div id="modelDropdown" class="cr-dropdown" role="listbox" hidden></div>
             </div>
           </div>
 
-          <label class="cr-field cr-rounds-field">
-            <span class="cr-label">Max rounds</span>
-            <input id="maxRoundsInput" type="number" min="1" max="10" value="3" class="werk-input" />
-          </label>
-
-          <div class="cr-form-actions">
-            <button type="submit" class="werk-btn werk-btn-primary">Create Room</button>
-            <button id="cancelNewBtn" type="button" class="werk-btn werk-btn-ghost">Cancel</button>
+          <div class="cr-form-footer">
+            <label class="cr-rounds-inline" title="Maximum discussion rounds">
+              <span class="cr-label">Rounds</span>
+              <input id="maxRoundsInput" type="number" min="1" max="10" value="3" class="werk-input cr-rounds-input" />
+            </label>
+            <div class="cr-form-actions">
+              <button id="cancelNewBtn" type="button" class="werk-btn werk-btn-ghost">Cancel</button>
+              <button type="submit" class="werk-btn werk-btn-primary">Create</button>
+            </div>
           </div>
         </form>
       </section>

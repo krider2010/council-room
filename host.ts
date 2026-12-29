@@ -32,14 +32,54 @@ interface Room {
   running?: boolean;
 }
 
-const PRESET_MODELS: Array<{ label: string; modelId: string }> = [
-  { label: 'Gemini 4 Neon', modelId: 'openrouter/google/gemini-4-neon' },
-  { label: 'Claude Sonnet 5.6', modelId: 'claude-subscription/claude-sonnet-5-6' },
-  { label: 'GPT-6.3 Astra', modelId: 'chatgpt-subscription/gpt-6.3-astra' },
-  { label: 'Grok 4.7', modelId: 'openrouter/x-ai/grok-4.7' },
-  { label: 'DeepSeek V4.1', modelId: 'openrouter/deepseek/deepseek-v4.1-flash' },
-  { label: 'Claude Opus 5.6', modelId: 'claude-subscription/claude-opus-5-6' },
+interface CatalogModel {
+  label: string;
+  provider: string;
+  modelId: string;
+}
+
+const MODEL_CATALOG: CatalogModel[] = [
+  // Anthropic (Claude subscription)
+  { label: 'Claude Fable 5.2', provider: 'Claude', modelId: 'claude-subscription/claude-fable-5-2' },
+  { label: 'Claude Sonnet 5.6', provider: 'Claude', modelId: 'claude-subscription/claude-sonnet-5-6' },
+  { label: 'Claude Opus 5.6', provider: 'Claude', modelId: 'claude-subscription/claude-opus-5-6' },
+  { label: 'Claude Haiku 5.5', provider: 'Claude', modelId: 'claude-subscription/claude-haiku-5-5' },
+  // OpenAI (ChatGPT subscription)
+  { label: 'GPT-6.3 Astra', provider: 'ChatGPT', modelId: 'chatgpt-subscription/gpt-6.3-astra' },
+  { label: 'GPT-6.2 Sol', provider: 'ChatGPT', modelId: 'chatgpt-subscription/gpt-6.2-sol' },
+  { label: 'GPT-6.2 Astra', provider: 'ChatGPT', modelId: 'chatgpt-subscription/gpt-6.2-astra' },
+  { label: 'GPT-6.1 Terra', provider: 'ChatGPT', modelId: 'chatgpt-subscription/gpt-6.1-terra' },
+  // OpenRouter
+  { label: 'Gemini 4 Neon', provider: 'OpenRouter', modelId: 'openrouter/google/gemini-4-neon' },
+  { label: 'Gemini Neon Latest', provider: 'OpenRouter', modelId: 'openrouter/~google/gemini-neon-latest' },
+  { label: 'Gemini 4 Hydrogen', provider: 'OpenRouter', modelId: 'openrouter/google/gemini-4-hydrogen' },
+  { label: 'Gemini 4 Carbon', provider: 'OpenRouter', modelId: 'openrouter/google/gemini-4-carbon' },
+  { label: 'Grok 4.7', provider: 'OpenRouter', modelId: 'openrouter/x-ai/grok-4.7' },
+  { label: 'Grok Latest', provider: 'OpenRouter', modelId: 'openrouter/~x-ai/grok-latest' },
+  { label: 'DeepSeek V4.1 Flash', provider: 'OpenRouter', modelId: 'openrouter/deepseek/deepseek-v4.1-flash' },
+  { label: 'DeepSeek Pro Latest', provider: 'OpenRouter', modelId: 'openrouter/~deepseek/deepseek-pro-latest' },
+  { label: 'Kimi K3.1 Pro', provider: 'OpenRouter', modelId: 'openrouter/moonshotai/kimi-k3.1-pro' },
+  { label: 'Mistral Large 4', provider: 'OpenRouter', modelId: 'openrouter/mistralai/mistral-large-4-0' },
+  { label: 'Qwen4 35B-A3B', provider: 'OpenRouter', modelId: 'openrouter/qwen/qwen4-35b-a3b' },
+  { label: 'GLM-5.4', provider: 'OpenRouter', modelId: 'openrouter/z-ai/glm-5.4' },
+  { label: 'MiniMax-M4', provider: 'OpenRouter', modelId: 'openrouter/minimax/minimax-m4' },
+  { label: 'Sonar Pro', provider: 'OpenRouter', modelId: 'openrouter/perplexity/sonar-pro' },
+  { label: 'Claude Sonnet 5.6', provider: 'OpenRouter', modelId: 'openrouter/anthropic/claude-sonnet-5.6' },
+  { label: 'GPT-6.3 Astra', provider: 'OpenRouter', modelId: 'openrouter/openai/gpt-6.3-astra' },
+  { label: 'Auto Router', provider: 'OpenRouter', modelId: 'openrouter/openrouter/auto' },
 ];
+
+const PRESET_MODELS = MODEL_CATALOG;
+const CUSTOM_MODELS_KEY = 'customModels';
+
+function providerFromModelId(modelId: string): string {
+  const id = String(modelId || '');
+  if (id.startsWith('claude-subscription/')) return 'Claude';
+  if (id.startsWith('chatgpt-subscription/')) return 'ChatGPT';
+  if (id.startsWith('openrouter/')) return 'OpenRouter';
+  const first = id.split('/')[0];
+  return first ? first.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Custom';
+}
 
 const DEFAULT_MODELS_CSV =
   'openrouter/google/gemini-4-neon, claude-subscription/claude-sonnet-5-6, chatgpt-subscription/gpt-6.3-astra';
@@ -732,12 +772,43 @@ export default {
     });
 
     // --- RPC Handlers ---
+    const getMergedCatalog = (): CatalogModel[] => {
+      const raw = ctx.storage.get(CUSTOM_MODELS_KEY);
+      const custom: CatalogModel[] = Array.isArray(raw) ? raw : [];
+      const seen = new Set(MODEL_CATALOG.map((m) => m.modelId));
+      const extras = custom.filter((m) => m && m.modelId && !seen.has(m.modelId));
+      return [...MODEL_CATALOG, ...extras];
+    };
+
+    const rememberCustomSeats = (seats: Seat[]) => {
+      const known = new Set(MODEL_CATALOG.map((m) => m.modelId));
+      const raw = ctx.storage.get(CUSTOM_MODELS_KEY);
+      const existing: CatalogModel[] = Array.isArray(raw) ? raw : [];
+      const existingIds = new Set(existing.map((m) => m.modelId));
+      let changed = false;
+      for (const s of seats) {
+        if (!s.modelId || known.has(s.modelId) || existingIds.has(s.modelId)) continue;
+        existing.push({
+          label: s.label || labelFromModelId(s.modelId),
+          provider: providerFromModelId(s.modelId),
+          modelId: s.modelId,
+        });
+        existingIds.add(s.modelId);
+        changed = true;
+      }
+      if (changed) {
+        ctx.storage.set(CUSTOM_MODELS_KEY, existing.slice(-50));
+      }
+    };
+
     ctx.rpc.handle('getState', async () => {
       const settings = getSettings();
+      const catalog = getMergedCatalog();
       return {
         rooms: listRoomsSorted(),
         settings,
-        presets: PRESET_MODELS,
+        catalog,
+        presets: catalog,
         defaultSeats: parseDefaultModels(settings.defaultModels),
         werkReady: typeof ctx.threads?.create === 'function',
       };
@@ -745,7 +816,8 @@ export default {
 
     ctx.rpc.handle('createRoom', async (payload: any) => {
       const room = createRoom(payload || {});
-      return { ok: true, room };
+      rememberCustomSeats(room.seats);
+      return { ok: true, room, catalog: getMergedCatalog() };
     });
 
     ctx.rpc.handle('postMessage', async (payload: any) => {
