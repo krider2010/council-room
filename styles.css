@@ -261,6 +261,26 @@ body {
   text-align: center;
 }
 
+.cr-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--color-body);
+  cursor: pointer;
+  user-select: none;
+}
+
+.cr-toggle-row input {
+  margin: 0;
+}
+
+.cr-badge-thinking {
+  background: var(--color-info-soft);
+  color: var(--color-info-ink);
+  border-color: transparent;
+}
+
 .cr-form-footer {
   display: flex;
   align-items: center;

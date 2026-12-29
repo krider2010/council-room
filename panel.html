@@ -57,6 +57,11 @@
             </div>
           </div>
 
+          <label class="cr-toggle-row" title="Models see each other as Seat A, Seat B, etc. You still see real model names.">
+            <input id="anonymousInput" type="checkbox" />
+            <span>Anonymous seats <small class="cr-muted">(hide model names from each other)</small></span>
+          </label>
+
           <div class="cr-form-footer">
             <label class="cr-rounds-inline" title="Maximum discussion rounds">
               <span class="cr-label">Rounds</span>
@@ -101,6 +106,10 @@
             <button id="runRoundBtn" type="button" class="werk-btn werk-btn-primary">
               <werk-icon name="play" size="14"></werk-icon>
               <span>Run Round</span>
+            </button>
+            <button id="stopRoundBtn" type="button" class="werk-btn werk-btn-danger" hidden>
+              <werk-icon name="square" size="13"></werk-icon>
+              <span>Stop</span>
             </button>
             <button id="draftBtn" type="button" class="werk-btn">
               <werk-icon name="file-text" size="14"></werk-icon>

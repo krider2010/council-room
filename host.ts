@@ -11,6 +11,8 @@ interface Seat {
 interface RoomMessage {
   id: string;
   sender: string;
+  seatId?: string;
+  seatAlias?: string;
   modelId?: string;
   text: string;
   at: number;
@@ -24,12 +26,21 @@ interface Room {
   status: 'open' | 'closed';
   round: number;
   maxRounds: number;
+  anonymous?: boolean;
   seats: Seat[];
   seatThreads: Record<string, string>;
+  seatLastSeenCount: Record<string, number>;
   messages: RoomMessage[];
   createdAt: number;
   updatedAt: number;
   running?: boolean;
+  activeSeats?: string[];
+}
+
+interface RoomRunController {
+  aborted: boolean;
+  activeSeats: Set<string>;
+  cancelers: Set<() => void>;
 }
 
 interface CatalogModel {
@@ -86,11 +97,17 @@ const DEFAULT_MODELS_CSV =
 
 const STORAGE_KEY = 'rooms';
 const WERK_TURN_TIMEOUT_MS = 180_000;
+const POLL_INTERVAL_MS = 1_500;
 const MAX_SEATS = 6;
 
 let stopped = false;
-const inFlightRooms = new Set<string>();
+const activeControllers = new Map<string, RoomRunController>();
 const unregisterCallbacks: Array<() => void> = [];
+
+function seatAliasForIndex(index: number): string {
+  const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  return `Seat ${letters[index] || String(index + 1)}`;
+}
 
 function makeId(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(4).toString('hex')}`;
@@ -153,33 +170,150 @@ function clampRounds(val: unknown, fallback: number): number {
   return Math.max(1, Math.min(10, Math.round(n)));
 }
 
-function extractLastAssistantText(events: unknown): string {
-  if (!Array.isArray(events)) return '';
-  for (let i = events.length - 1; i >= 0; i--) {
-    const ev: any = events[i];
-    if (!ev || typeof ev !== 'object') continue;
-    const role = ev.role || ev.type || ev.kind;
-    if (role === 'assistant' || role === 'assistant_message' || role === 'message') {
-      if (ev.role && ev.role !== 'assistant') continue;
-      if (typeof ev.text === 'string' && ev.text.trim()) return ev.text.trim();
-      if (typeof ev.content === 'string' && ev.content.trim()) return ev.content.trim();
-      if (Array.isArray(ev.content)) {
-        const joined = ev.content
-          .map((c: any) => (typeof c === 'string' ? c : typeof c?.text === 'string' ? c.text : ''))
-          .filter(Boolean)
-          .join('\n')
-          .trim();
-        if (joined) return joined;
+function extractTextFromContent(content: unknown): string {
+  if (typeof content === 'string') return content.trim();
+  if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (const block of content) {
+      if (typeof block === 'string' && block.trim()) {
+        parts.push(block.trim());
+      } else if (block && typeof block === 'object') {
+        const b: any = block;
+        // Skip tool calls / reasoning blocks when looking for visible assistant text
+        if (b.type === 'tool_use' || b.type === 'tool_call' || b.type === 'thinking' || b.type === 'reasoning') {
+          continue;
+        }
+        const t = typeof b.text === 'string' ? b.text : typeof b.content === 'string' ? b.content : '';
+        if (t.trim()) parts.push(t.trim());
       }
     }
+    return parts.join('\n').trim();
   }
   return '';
+}
+
+function extractAssistantTextFromEvent(ev: any): string {
+  if (!ev || typeof ev !== 'object') return '';
+  const type = String(ev.type || ev.kind || '').toLowerCase();
+  const role = String(ev.role || ev.message?.role || ev.payload?.role || ev.data?.role || '').toLowerCase();
+
+  // Explicitly skip user/tool/system events
+  if (role && role !== 'assistant') return '';
+  if (
+    type.includes('user') ||
+    type.includes('tool_result') ||
+    type.includes('tool_call') ||
+    type.includes('tool_use') ||
+    type === 'system' ||
+    type === 'thinking' ||
+    type === 'reasoning'
+  ) {
+    return '';
+  }
+
+  const isAssistantLike =
+    role === 'assistant' ||
+    type === 'assistant' ||
+    type === 'assistant_message' ||
+    type === 'assistant.message' ||
+    type === 'message' ||
+    type === 'text' ||
+    type === 'response' ||
+    type === 'turn_finished' ||
+    type === 'turn.finished' ||
+    type === 'turn_complete' ||
+    type === 'done';
+
+  if (!isAssistantLike) return '';
+
+  const candidates = [
+    ev.text,
+    ev.reply,
+    ev.lastMessage,
+    ev.content,
+    ev.message?.text,
+    ev.message?.content,
+    ev.payload?.text,
+    ev.payload?.content,
+    ev.payload?.message?.text,
+    ev.payload?.message?.content,
+    ev.data?.text,
+    ev.data?.content,
+  ];
+  for (const c of candidates) {
+    const extracted = extractTextFromContent(c);
+    if (extracted) return extracted;
+  }
+  return '';
+}
+
+function extractLastAssistantText(events: unknown): string {
+  if (!Array.isArray(events) || events.length === 0) return '';
+
+  // Werk thread events stream assistant text as { type: 'assistant.delta', text: '...' }
+  // Find the latest turn (from the last turn.started, or 0) and collect assistant.delta segments
+  // split by tool calls so we return the final assistant reply cleanly.
+  let startIdx = 0;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const t = String((events[i] as any)?.type || '').toLowerCase();
+    if (t === 'turn.started' || t === 'turn_started') {
+      startIdx = i + 1;
+      break;
+    }
+  }
+
+  const segments: string[] = [];
+  let current = '';
+  for (let i = startIdx; i < events.length; i++) {
+    const ev: any = events[i];
+    if (!ev || typeof ev !== 'object') continue;
+    const t = String(ev.type || ev.kind || '').toLowerCase();
+    if (t === 'assistant.delta' || t === 'assistant_delta' || t === 'text.delta') {
+      if (typeof ev.text === 'string') current += ev.text;
+    } else if (t.startsWith('tool.') || t.startsWith('tool_')) {
+      if (current.trim()) segments.push(current.trim());
+      current = '';
+    }
+  }
+  if (current.trim()) segments.push(current.trim());
+  if (segments.length > 0) {
+    return segments[segments.length - 1];
+  }
+
+  // Fallback for non-delta assistant message event shapes
+  for (let i = events.length - 1; i >= startIdx; i--) {
+    const text = extractAssistantTextFromEvent(events[i]);
+    if (text) return text;
+  }
+  return '';
+}
+
+function hasTurnFinishedEvent(events: unknown): boolean {
+  if (!Array.isArray(events)) return false;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const t = String((events[i] as any)?.type || '').toLowerCase();
+    if (t === 'turn.finished' || t === 'turn_finished' || t === 'turn.failed' || t === 'turn.error') {
+      return true;
+    }
+  }
+  return false;
+}
+
+function summarizeEventsForLog(events: unknown): string {
+  if (!Array.isArray(events)) return typeof events;
+  return events
+    .slice(-6)
+    .map((ev: any) => {
+      if (!ev || typeof ev !== 'object') return typeof ev;
+      return `{type:${ev.type ?? ''},role:${ev.role ?? ev.message?.role ?? ''},keys:[${Object.keys(ev).slice(0, 6).join(',')}]}`;
+    })
+    .join(', ');
 }
 
 export default {
   async onStart(ctx: any) {
     stopped = false;
-    inFlightRooms.clear();
+    activeControllers.clear();
 
     const getSettings = () => ({
       defaultModels: String(ctx.settings.get('defaultModels') || DEFAULT_MODELS_CSV),
@@ -197,19 +331,26 @@ export default {
       ctx.storage.set(STORAGE_KEY, rooms);
     };
 
-    const normalizeRoom = (r: any): Room => ({
-      id: r.id,
-      topic: r.topic || 'Untitled',
-      status: r.status === 'closed' ? 'closed' : 'open',
-      round: Number(r.round || 0),
-      maxRounds: clampRounds(r.maxRounds, 3),
-      seats: Array.isArray(r.seats) ? r.seats : parseDefaultModels(getSettings().defaultModels),
-      seatThreads: r.seatThreads && typeof r.seatThreads === 'object' ? r.seatThreads : {},
-      messages: Array.isArray(r.messages) ? r.messages : [],
-      createdAt: Number(r.createdAt || Date.now()),
-      updatedAt: Number(r.updatedAt || Date.now()),
-      running: inFlightRooms.has(r.id),
-    });
+    const normalizeRoom = (r: any): Room => {
+      const ctrl = activeControllers.get(r.id);
+      return {
+        id: r.id,
+        topic: r.topic || 'Untitled',
+        status: r.status === 'closed' ? 'closed' : 'open',
+        round: Number(r.round || 0),
+        maxRounds: clampRounds(r.maxRounds, 3),
+        anonymous: Boolean(r.anonymous),
+        seats: Array.isArray(r.seats) ? r.seats : parseDefaultModels(getSettings().defaultModels),
+        seatThreads: r.seatThreads && typeof r.seatThreads === 'object' ? r.seatThreads : {},
+        seatLastSeenCount:
+          r.seatLastSeenCount && typeof r.seatLastSeenCount === 'object' ? r.seatLastSeenCount : {},
+        messages: Array.isArray(r.messages) ? r.messages : [],
+        createdAt: Number(r.createdAt || Date.now()),
+        updatedAt: Number(r.updatedAt || Date.now()),
+        running: Boolean(ctrl && !ctrl.aborted),
+        activeSeats: ctrl ? Array.from(ctrl.activeSeats) : [],
+      };
+    };
 
     const listRoomsSorted = (): Room[] => {
       const rooms = loadRooms();
@@ -228,11 +369,22 @@ export default {
       const rooms = loadRooms();
       const clean: Room = { ...room, updatedAt: Date.now() };
       delete clean.running;
+      delete clean.activeSeats;
       rooms[clean.id] = clean;
       saveRooms(rooms);
-      const emitted = { ...clean, running: inFlightRooms.has(clean.id) };
+      const ctrl = activeControllers.get(clean.id);
+      const emitted: Room = {
+        ...clean,
+        running: Boolean(ctrl && !ctrl.aborted),
+        activeSeats: ctrl ? Array.from(ctrl.activeSeats) : [],
+      };
       ctx.emit('room:updated', { room: emitted });
       return emitted;
+    };
+
+    const emitRoomProgress = (roomId: string) => {
+      const room = getRoom(roomId);
+      if (room) ctx.emit('room:updated', { room });
     };
 
     const resolveWorkspaceDir = (hintPath?: string): string | null => {
@@ -268,31 +420,64 @@ export default {
       }
     };
 
-    const buildPrompt = (room: Room, seat: Seat, prefs: string): string => {
+    const getDisplayNameForModel = (room: Room, seat: Seat): string => {
+      if (!room.anonymous) return seat.label;
+      const idx = room.seats.findIndex((s) => s.id === seat.id);
+      return seatAliasForIndex(idx >= 0 ? idx : 0);
+    };
+
+    const getSenderLabelForModel = (room: Room, msg: RoomMessage): string => {
+      if (!room.anonymous || !msg.modelId) return msg.sender;
+      if (msg.seatAlias) return msg.seatAlias;
+      const idx = room.seats.findIndex((s) => s.id === msg.seatId || s.modelId === msg.modelId);
+      return idx >= 0 ? seatAliasForIndex(idx) : msg.sender;
+    };
+
+    const buildPrompt = (
+      room: Room,
+      seat: Seat,
+      prefs: string,
+      isDeltaTurn: boolean,
+      messagesToInclude: RoomMessage[]
+    ): string => {
+      const myName = getDisplayNameForModel(room, seat);
       const others = room.seats
         .filter((s) => s.id !== seat.id)
-        .map((s) => s.label)
+        .map((s) => getDisplayNameForModel(room, s))
         .join(', ');
 
-      const transcript =
-        room.messages.length === 0
-          ? '(No messages yet. You are opening the discussion.)'
-          : room.messages
-              .map((m) => `[${m.sender}${m.agreed ? ' | AGREE' : ''}]:\n${m.text}`)
+      const formatted =
+        messagesToInclude.length === 0
+          ? isDeltaTurn
+            ? '(No new messages since your last turn.)'
+            : '(No messages yet. You are opening the discussion.)'
+          : messagesToInclude
+              .map(
+                (m) =>
+                  `[${getSenderLabelForModel(room, m)}${m.agreed ? ' | AGREE' : ''}]:\n${m.text}`
+              )
               .join('\n\n---\n\n');
+
+      if (isDeltaTurn) {
+        return [
+          `Round ${room.round} of ${room.maxRounds} — speaking as ${myName}`,
+          `New messages since your last turn:\n${formatted}`,
+          `Respond directly to the new points above. Challenge weak assumptions or propose sharper alternatives in under 250 words. If you genuinely agree with the emerging consensus and have no substantial objection or addition, begin with [AGREE] followed by a 1-2 sentence summary.`,
+        ].join('\n\n');
+      }
 
       const sections = [
         `Council Room discussion`,
         `Topic: ${room.topic}`,
         `Round: ${room.round} of ${room.maxRounds}`,
-        `You are speaking as: ${seat.label}${others ? ` (in the room with: ${others})` : ''}`,
+        `You are speaking as: ${myName}${others ? ` (in the room with: ${others})` : ''}`,
       ];
 
       if (prefs) {
         sections.push(`User preferences (${getSettings().preferencesFile}):\n${prefs}`);
       }
 
-      sections.push(`Transcript so far:\n${transcript}`);
+      sections.push(`Transcript so far:\n${formatted}`);
       sections.push(
         `Guidelines:\n` +
           `1. Respond directly to the topic and the other participants' points. Challenge weak assumptions, point out blind spots, or propose sharper alternatives.\n` +
@@ -307,8 +492,12 @@ export default {
       room: Room,
       seat: Seat,
       prompt: string,
-      workspaceId?: string
-    ): Promise<{ text: string; error?: boolean }> => {
+      workspaceId: string | undefined,
+      ctrl: RoomRunController
+    ): Promise<{ text: string; error?: boolean; cancelled?: boolean }> => {
+      if (ctrl.aborted || stopped) {
+        return { text: 'Stopped by user.', error: true, cancelled: true };
+      }
       if (typeof ctx.threads?.create !== 'function') {
         return {
           text: 'Werk threads API is unavailable. Check that Council Room has threads.create permission.',
@@ -331,13 +520,14 @@ export default {
       try {
         let threadId = room.seatThreads?.[seat.id];
         if (!threadId) {
+          const speakerName = getDisplayNameForModel(room, seat);
           const created = await ctx.threads.create({
             title: `Council: ${seat.label} — ${room.topic.slice(0, 44)}`,
             workspaceId: workspaceId || undefined,
             groupKey: `council-room:${room.id}`,
             modelId: seat.modelId,
             systemPrompt:
-              `You are ${seat.label}, participating in an open multi-model Council Room discussion. ` +
+              `You are ${speakerName}, participating in an open multi-model Council Room discussion. ` +
               `Think independently, challenge weak ideas or hidden assumptions from other participants, and keep replies concise (under 250 words). ` +
               `Do not edit files during the discussion.`,
           });
@@ -352,48 +542,151 @@ export default {
           }
         }
 
+        if (ctrl.aborted || stopped) {
+          return { text: 'Stopped by user.', error: true, cancelled: true };
+        }
+
+        let beforeCount = 0;
+        try {
+          const existingEvents = await ctx.threads.events?.(threadId);
+          if (Array.isArray(existingEvents)) beforeCount = existingEvents.length;
+        } catch {
+          // ignore
+        }
+
+        const deliveredAt = Date.now();
+
         const replyText = await new Promise<string>((resolve, reject) => {
           let settled = false;
-          let unsub: (() => void) | undefined;
-          const timer = setTimeout(() => {
-            if (settled) return;
-            settled = true;
-            try { unsub?.(); } catch {}
-            reject(
-              new Error(`Timed out waiting for ${seat.label} (${seat.modelId}) after ${WERK_TURN_TIMEOUT_MS / 1000}s`)
-            );
-          }, WERK_TURN_TIMEOUT_MS);
+          let sawActivity = false;
+          let idleSince: number | null = null;
+          const unsubs: Array<() => void> = [];
+
+          const cleanup = () => {
+            clearTimeout(timer);
+            clearInterval(poller);
+            ctrl.cancelers.delete(onCancel);
+            while (unsubs.length > 0) {
+              const fn = unsubs.pop();
+              try {
+                fn?.();
+              } catch {
+                // ignore
+              }
+            }
+          };
 
           const finish = (err?: Error, text?: string) => {
             if (settled) return;
             settled = true;
-            clearTimeout(timer);
-            try { unsub?.(); } catch {}
+            cleanup();
             if (err) reject(err);
             else resolve(text || '');
           };
 
+          const onCancel = () => {
+            finish(new Error('Stopped by user.'));
+          };
+          ctrl.cancelers.add(onCancel);
+
+          const timer = setTimeout(() => {
+            finish(
+              new Error(`Timed out waiting for ${seat.label} (${seat.modelId}) after ${WERK_TURN_TIMEOUT_MS / 1000}s`)
+            );
+          }, WERK_TURN_TIMEOUT_MS);
+
+          const readNewReply = async (): Promise<{ text: string; newEvents: any[] }> => {
+            if (typeof ctx.threads?.events !== 'function') return { text: '', newEvents: [] };
+            const all = await ctx.threads.events(threadId);
+            if (!Array.isArray(all)) return { text: '', newEvents: [] };
+            const newEvents = all.slice(beforeCount);
+            if (newEvents.length > 0) sawActivity = true;
+            return { text: extractLastAssistantText(newEvents), newEvents };
+          };
+
+          const matchesThread = (ev: any): boolean => {
+            const id = ev?.threadId || ev?.id || ev?.thread?.id;
+            return id === threadId;
+          };
+
           if (typeof ctx.onTurnFinished === 'function') {
-            unsub = ctx.onTurnFinished(async (ev: any) => {
-              const evThreadId = ev?.threadId || ev?.id;
-              if (evThreadId !== threadId) return;
-              const direct =
-                (typeof ev?.text === 'string' && ev.text.trim()) ||
-                (typeof ev?.reply === 'string' && ev.reply.trim()) ||
-                (typeof ev?.lastMessage === 'string' && ev.lastMessage.trim()) ||
-                '';
+            const u = ctx.onTurnFinished(async (ev: any) => {
+              if (!matchesThread(ev)) return;
+              const direct = extractAssistantTextFromEvent(ev);
               if (direct) {
                 finish(undefined, direct);
                 return;
               }
               try {
-                const events = await ctx.threads.events?.(threadId);
-                finish(undefined, extractLastAssistantText(events));
-              } catch (e: any) {
-                finish(e instanceof Error ? e : new Error(String(e)));
+                const { text } = await readNewReply();
+                if (text) finish(undefined, text);
+              } catch {
+                // poller will retry
               }
             });
+            if (typeof u === 'function') unsubs.push(u);
           }
+
+          if (typeof ctx.onThreadEvent === 'function') {
+            const u = ctx.onThreadEvent(async (ev: any) => {
+              if (!matchesThread(ev)) return;
+              sawActivity = true;
+              const type = String(ev?.type || ev?.event?.type || '').toLowerCase();
+              if (type.includes('finish') || type.includes('complete') || type.includes('idle') || type === 'done') {
+                const direct = extractAssistantTextFromEvent(ev) || extractAssistantTextFromEvent(ev?.event);
+                if (direct) {
+                  finish(undefined, direct);
+                  return;
+                }
+                try {
+                  const { text } = await readNewReply();
+                  if (text) finish(undefined, text);
+                } catch {
+                  // poller will retry
+                }
+              }
+            });
+            if (typeof u === 'function') unsubs.push(u);
+          }
+
+          const poller = setInterval(async () => {
+            if (settled) return;
+            if (ctrl.aborted || stopped) {
+              finish(new Error('Stopped by user.'));
+              return;
+            }
+            try {
+              const isRunning =
+                typeof ctx.threads?.running === 'function'
+                  ? Boolean(await ctx.threads.running(threadId))
+                  : null;
+              if (isRunning === true) {
+                sawActivity = true;
+                idleSince = null;
+                return;
+              }
+
+              const { text, newEvents } = await readNewReply();
+              const finishedEvent = hasTurnFinishedEvent(newEvents);
+              if (text && (finishedEvent || isRunning === false)) {
+                finish(undefined, text);
+                return;
+              }
+
+              if ((finishedEvent || isRunning === false) && (sawActivity || Date.now() - deliveredAt > 4000)) {
+                if (idleSince === null) {
+                  idleSince = Date.now();
+                } else if (Date.now() - idleSince > 3000) {
+                  ctx.log.warn(
+                    `Seat ${seat.label} thread ${threadId} became idle with no extracted assistant text. New events: ${summarizeEventsForLog(newEvents)}`
+                  );
+                  finish(undefined, '');
+                }
+              }
+            } catch {
+              // ignore transient poll errors
+            }
+          }, POLL_INTERVAL_MS);
 
           Promise.resolve(deliverFn(threadId!, { text: prompt })).catch((e: any) => {
             finish(e instanceof Error ? e : new Error(String(e)));
@@ -405,8 +698,12 @@ export default {
         }
         return { text: replyText };
       } catch (err: any) {
+        const msg = err?.message || String(err);
+        if (ctrl.aborted || msg === 'Stopped by user.') {
+          return { text: 'Stopped by user.', error: true, cancelled: true };
+        }
         return {
-          text: `${seat.label} (${seat.modelId}) error: ${err?.message || String(err)}`,
+          text: `${seat.label} (${seat.modelId}) error: ${msg}`,
           error: true,
         };
       }
@@ -417,6 +714,7 @@ export default {
       seats?: Array<string | { label?: string; modelId: string }>;
       models?: Array<string | { label?: string; modelId: string }>;
       maxRounds?: number;
+      anonymous?: boolean;
     }): Room => {
       const topic = String(input?.topic || '').trim();
       if (!topic) {
@@ -431,8 +729,10 @@ export default {
         status: 'open',
         round: 0,
         maxRounds: clampRounds(input?.maxRounds, settings.maxRounds),
+        anonymous: Boolean(input?.anonymous),
         seats,
         seatThreads: {},
+        seatLastSeenCount: {},
         messages: [],
         createdAt: now,
         updatedAt: now,
@@ -494,11 +794,16 @@ export default {
       if (initial.status !== 'open') {
         throw new Error('Room is closed. Reopen it before running another round.');
       }
-      if (inFlightRooms.has(roomId)) {
+      if (activeControllers.has(roomId)) {
         throw new Error('A round is already running for this room.');
       }
 
-      inFlightRooms.add(roomId);
+      const ctrl: RoomRunController = {
+        aborted: false,
+        activeSeats: new Set<string>(),
+        cancelers: new Set<() => void>(),
+      };
+      activeControllers.set(roomId, ctrl);
       const addedMessages: RoomMessage[] = [];
       let consensus = false;
 
@@ -513,15 +818,36 @@ export default {
         let agreedCount = 0;
         let activeCount = 0;
 
-        for (const seat of current.seats) {
-          if (stopped) break;
+        const runOneSeat = async (seat: Seat, snapshotMessages?: RoomMessage[]) => {
+          if (stopped || ctrl.aborted) return;
           const latest = getRoom(roomId);
-          if (!latest || latest.status !== 'open') break;
+          if (!latest || latest.status !== 'open') return;
 
-          const prompt = buildPrompt(latest, seat, prefs);
-          const reply = await callWerkSeat(latest, seat, prompt, workspaceId);
+          const seatIndex = latest.seats.findIndex((s) => s.id === seat.id);
+          const seatAlias = latest.anonymous ? seatAliasForIndex(seatIndex >= 0 ? seatIndex : 0) : undefined;
+          const allMsgs = snapshotMessages ?? latest.messages;
+          const hasExistingThread = Boolean(latest.seatThreads?.[seat.id]);
+          const lastSeen = latest.seatLastSeenCount?.[seat.id];
+          const isDeltaTurn = hasExistingThread && typeof lastSeen === 'number' && lastSeen <= allMsgs.length;
+          // Exclude operational errors (timeouts/failures) from model prompts
+          const validMsgs = allMsgs.filter((m) => !m.error);
+          const msgsForPrompt = isDeltaTurn
+            ? allMsgs.slice(lastSeen).filter((m) => !m.error && m.seatId !== seat.id)
+            : validMsgs;
+
+          ctrl.activeSeats.add(seat.id);
+          emitRoomProgress(roomId);
+
+          const prompt = buildPrompt(latest, seat, prefs, isDeltaTurn, msgsForPrompt);
+          const reply = await callWerkSeat(latest, seat, prompt, workspaceId, ctrl);
+
+          ctrl.activeSeats.delete(seat.id);
+          if (reply.cancelled || ctrl.aborted) {
+            emitRoomProgress(roomId);
+            return;
+          }
+
           const agreed = !reply.error && /^\s*\[AGREE\]/i.test(reply.text);
-
           if (!reply.error) {
             activeCount += 1;
             if (agreed) agreedCount += 1;
@@ -530,6 +856,8 @@ export default {
           const msg: RoomMessage = {
             id: makeId('msg'),
             sender: seat.label,
+            seatId: seat.id,
+            seatAlias,
             modelId: seat.modelId,
             text: reply.text,
             at: Date.now(),
@@ -538,19 +866,49 @@ export default {
           };
 
           const refreshed = getRoom(roomId);
-          if (!refreshed) break;
+          if (!refreshed) return;
           refreshed.messages = [...refreshed.messages, msg];
+          if (!reply.error) {
+            refreshed.seatLastSeenCount = {
+              ...(refreshed.seatLastSeenCount || {}),
+              [seat.id]: refreshed.messages.length,
+            };
+          }
           saveRoom(refreshed);
           addedMessages.push(msg);
+        };
+
+        if (current.round === 1 && current.seats.length > 1) {
+          // Parallelize Round 1 so every model forms an independent position without anchoring
+          const openingSnapshot = [...current.messages];
+          for (const s of current.seats) ctrl.activeSeats.add(s.id);
+          emitRoomProgress(roomId);
+          await Promise.allSettled(current.seats.map((seat) => runOneSeat(seat, openingSnapshot)));
+        } else {
+          // Rotate speaking order on Round 2+ so the same model doesn't always speak first
+          const offset = current.seats.length > 0 ? (current.round - 1) % current.seats.length : 0;
+          const orderedSeats = [
+            ...current.seats.slice(offset),
+            ...current.seats.slice(0, offset),
+          ];
+          for (const seat of orderedSeats) {
+            if (stopped || ctrl.aborted) break;
+            await runOneSeat(seat);
+          }
         }
 
         const finalRoom = getRoom(roomId);
         if (finalRoom) {
-          consensus = activeCount > 0 && agreedCount === activeCount;
-          if (consensus || finalRoom.round >= finalRoom.maxRounds) {
+          // Require every seat to succeed AND agree — never mistake failures for consensus
+          consensus =
+            !ctrl.aborted &&
+            finalRoom.seats.length > 0 &&
+            activeCount === finalRoom.seats.length &&
+            agreedCount === finalRoom.seats.length;
+          if (!ctrl.aborted && (consensus || finalRoom.round >= finalRoom.maxRounds)) {
             finalRoom.status = 'closed';
           }
-          inFlightRooms.delete(roomId);
+          activeControllers.delete(roomId);
           const saved = saveRoom(finalRoom);
 
           try {
@@ -579,8 +937,8 @@ export default {
 
         throw new Error('Room was deleted while round was running.');
       } finally {
-        if (inFlightRooms.has(roomId)) {
-          inFlightRooms.delete(roomId);
+        if (activeControllers.has(roomId)) {
+          activeControllers.delete(roomId);
           const r = getRoom(roomId);
           if (r) saveRoom(r);
         }
@@ -588,15 +946,16 @@ export default {
     };
 
     const buildDraftPrompt = (room: Room): string => {
+      const validMessages = room.messages.filter((m) => !m.error);
       const transcript =
-        room.messages.length === 0
+        validMessages.length === 0
           ? '(No messages recorded yet.)'
-          : room.messages
+          : validMessages
               .map((m) => `### ${m.sender}${m.agreed ? ' [AGREE]' : ''}\n${m.text}`)
               .join('\n\n');
 
       return [
-        `Synthesize a clear, actionable outcome from the following Council Room discussion.`,
+        `Synthesize an actionable decision brief from the following Council Room discussion.`,
         ``,
         `**Topic:** ${room.topic}`,
         `**Models:** ${room.seats.map((s) => `${s.label} (${s.modelId})`).join(', ')}`,
@@ -605,8 +964,10 @@ export default {
         `## Transcript`,
         transcript,
         ``,
-        `## Deliverable`,
-        `Summarize the strongest arguments, key trade-offs, where the models converged or disagreed, and concrete next steps.`,
+        `## Decision Brief`,
+        `1. **Recommended direction** (with confidence level)`,
+        `2. **Key trade-offs & dissenting views** (preserve unresolved disagreements instead of smoothing them over)`,
+        `3. **Concrete next steps** ready to execute`,
       ].join('\n');
     };
 
@@ -836,7 +1197,7 @@ export default {
       if (room.status !== 'open') {
         throw new Error('Room is closed. Reopen it before running another round.');
       }
-      if (inFlightRooms.has(roomId)) {
+      if (activeControllers.has(roomId)) {
         return { ok: true, started: false, alreadyRunning: true, room };
       }
 
@@ -851,6 +1212,21 @@ export default {
       });
 
       return { ok: true, started: true, room: { ...room, running: true } };
+    });
+
+    ctx.rpc.handle('stopRoom', async (payload: any) => {
+      const roomId = payload?.roomId;
+      const ctrl = activeControllers.get(roomId);
+      if (ctrl) {
+        ctrl.aborted = true;
+        for (const fn of Array.from(ctrl.cancelers)) {
+          try { fn(); } catch {}
+        }
+        activeControllers.delete(roomId);
+      }
+      const room = getRoom(roomId);
+      if (room) ctx.emit('room:updated', { room });
+      return { ok: true, stopped: Boolean(ctrl), room };
     });
 
     ctx.rpc.handle('closeRoom', async (payload: any) => {
@@ -902,7 +1278,13 @@ export default {
 
   onStop() {
     stopped = true;
-    inFlightRooms.clear();
+    for (const ctrl of activeControllers.values()) {
+      ctrl.aborted = true;
+      for (const fn of Array.from(ctrl.cancelers)) {
+        try { fn(); } catch {}
+      }
+    }
+    activeControllers.clear();
     while (unregisterCallbacks.length > 0) {
       const fn = unregisterCallbacks.pop();
       try {

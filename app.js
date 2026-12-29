@@ -24,6 +24,7 @@
     modelCombobox: document.getElementById('modelCombobox'),
     modelSearchInput: document.getElementById('modelSearchInput'),
     modelDropdown: document.getElementById('modelDropdown'),
+    anonymousInput: document.getElementById('anonymousInput'),
     maxRoundsInput: document.getElementById('maxRoundsInput'),
     cancelNewBtn: document.getElementById('cancelNewBtn'),
     errorBanner: document.getElementById('errorBanner'),
@@ -37,6 +38,7 @@
     steerInput: document.getElementById('steerInput'),
     postBtn: document.getElementById('postBtn'),
     runRoundBtn: document.getElementById('runRoundBtn'),
+    stopRoundBtn: document.getElementById('stopRoundBtn'),
     draftBtn: document.getElementById('draftBtn'),
     closeBtn: document.getElementById('closeBtn'),
     deleteBtn: document.getElementById('deleteBtn'),
@@ -324,25 +326,37 @@
     els.emptyState.hidden = true;
     els.roomView.hidden = false;
 
+    const activeSet = new Set(Array.isArray(room.activeSeats) ? room.activeSeats : []);
+    const activeNames = (room.seats || [])
+      .filter((s) => activeSet.has(s.id))
+      .map((s) => s.label);
+
     els.roomTopic.textContent = room.topic;
     els.roomStatusBadge.textContent = room.running
-      ? 'Running…'
+      ? activeNames.length > 0
+        ? `Thinking (${activeNames.length})…`
+        : 'Running…'
       : room.status === 'open'
         ? 'Open'
         : 'Closed';
     els.roomStatusBadge.className = `werk-badge ${
       room.running ? 'cr-badge-info' : room.status === 'open' ? 'cr-badge-ok' : ''
     }`;
-    els.roomRoundInfo.textContent = `Round ${room.round}/${room.maxRounds}`;
+    const anonNote = room.anonymous ? ' · Anonymous' : '';
+    const thinkingNote =
+      room.running && activeNames.length > 0 ? ` · Waiting on ${activeNames.join(', ')}` : '';
+    els.roomRoundInfo.textContent = `Round ${room.round}/${room.maxRounds}${anonNote}${thinkingNote}`;
 
     els.roomSeats.innerHTML = '';
-    for (const seat of room.seats || []) {
+    (room.seats || []).forEach((seat, idx) => {
       const badge = document.createElement('span');
-      badge.className = 'cr-badge';
+      const isThinking = activeSet.has(seat.id);
+      badge.className = `cr-badge ${isThinking ? 'cr-badge-thinking' : ''}`.trim();
       badge.title = seat.modelId;
-      badge.textContent = seat.label;
+      const alias = room.anonymous ? ` (${String.fromCharCode(65 + idx)})` : '';
+      badge.textContent = `${isThinking ? '● ' : ''}${seat.label}${alias}`;
       els.roomSeats.appendChild(badge);
-    }
+    });
 
     els.transcript.innerHTML = '';
     if (!room.messages || room.messages.length === 0) {
@@ -363,6 +377,12 @@
         const senderWrap = document.createElement('div');
         senderWrap.className = 'cr-msg-sender';
         senderWrap.appendChild(document.createTextNode(msg.sender || 'Unknown'));
+        if (msg.seatAlias) {
+          const aliasBadge = document.createElement('span');
+          aliasBadge.className = 'cr-provider-tag';
+          aliasBadge.textContent = msg.seatAlias;
+          senderWrap.appendChild(aliasBadge);
+        }
 
         if (msg.agreed) {
           const agreeBadge = document.createElement('span');
@@ -390,9 +410,12 @@
     }
 
     const isClosed = room.status !== 'open';
-    els.runRoundBtn.disabled = isClosed || Boolean(room.running);
+    const isRunning = Boolean(room.running);
+    els.runRoundBtn.hidden = isRunning;
+    els.runRoundBtn.disabled = isClosed || isRunning;
+    els.stopRoundBtn.hidden = !isRunning;
     els.closeBtn.textContent = isClosed ? 'Reopen' : 'Close';
-    els.draftBtn.disabled = !room.messages || room.messages.length === 0;
+    els.draftBtn.disabled = !room.messages || room.messages.filter((m) => !m.error).length === 0;
   }
 
   function render() {
@@ -525,6 +548,7 @@
         topic,
         seats: state.draftSeats,
         maxRounds,
+        anonymous: Boolean(els.anonymousInput?.checked),
       });
       els.topicInput.value = '';
       state.showNewForm = false;
@@ -554,6 +578,19 @@
         sender: 'You',
       });
       els.steerInput.value = '';
+      if (res?.room) upsertRoom(res.room);
+      render();
+    } catch (err) {
+      showError(err?.message || String(err));
+    }
+  });
+
+  els.stopRoundBtn.addEventListener('click', async () => {
+    const room = getSelectedRoom();
+    if (!room) return;
+    showError('');
+    try {
+      const res = await api.rpc('stopRoom', { roomId: room.id });
       if (res?.room) upsertRoom(res.room);
       render();
     } catch (err) {
