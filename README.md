@@ -1,51 +1,84 @@
 # Council Room
 
-An [n8n Werk](https://github.com/n8n-io/werk) mod for running multi-model debates. Seat 1 to 6 models you already have configured in Werk (Gemini, Claude, GPT, Grok, DeepSeek, or any custom model ID) and let them challenge each other without assigned personas.
+An [n8n Werk](https://github.com/n8n-io/werk) mod for running multi-model debates. Pick 1 to 6 models and let them challenge each other's answers without assigning personas.
+
+Use the models you've already configured in Werk, including Gemini, Claude, GPT, Grok, DeepSeek and custom model IDs.
 
 ![New Council Room setup form](docs/new-council-room.png)
 
 ## How it works
 
-Council Room opens as a full-page view in Werk's icon rail. You pick a question, a deliberation mode, your model seats, and the workspace that will hold the seat threads.
+Open Council Room from Werk's icon rail. Enter a question, choose a mode and pick your models. Each model gets its own thread in the workspace you select.
 
-In Round 1, every seated model answers in parallel without seeing the other replies. In later rounds, seats take turns in a rotating order and receive only the new messages since their last turn. You can turn on anonymous aliases (`Seat A`, `Seat B`, and so on) so models cannot see which provider wrote each argument.
+In the first round, all models answer in parallel without seeing each other's replies. In later rounds, they take turns. The speaking order rotates each round, and each model receives only the new messages since its last turn.
 
-Four deliberation modes shape how seats respond and when a room pauses:
+Turn on Anonymous seats to hide model names from the other participants. They'll see `Seat A`, `Seat B` and so on instead.
 
-- Decision: models state a `Position:`, optional `Condition:`, and any `Blocker:`. You can leave positions open or supply fixed options to vote on.
-- Stress-test: models look for flaws and vote to proceed or block.
-- Ideas: models propose and critique divergent options.
-- Open: freeform back-and-forth with no voting structure.
+### Modes
 
-As rounds run, the Decision Card parses positions, conditions, blockers, and position shifts into a live tally alongside the transcript. Auto-run stops when seats converge unanimously, hold steady in a split, pause on open conditions, or reach 10 rounds in a single burst. You can steer, reopen, or extend any room later with no lifetime round limit. If a seat times out or errors, you can retry it against the exact input snapshot from that turn.
+- **Decision:** Models state a `Position:` and can include a `Condition:` or `Blocker:`. Let them propose their own positions or give them fixed options to vote on.
+- **Stress-test:** Models look for flaws and vote to proceed, proceed with changes or block.
+- **Ideas:** Models propose different ideas and build on each other's suggestions.
+- **Open:** Freeform discussion without voting.
 
-When a room reaches a useful conclusion, you can copy the summary as Markdown, draft a synthesized brief, or use Act on Decision to draft or launch a follow-up execution or task-breakdown thread in any workspace.
+### Rounds and decisions
 
-## Workspaces, access, and bots
+The Decision Card shows the vote tally alongside the transcript. It also tracks conditions, blockers and changes in position.
 
-Council Room never guesses a workspace. You choose one explicitly when creating a room or handing off a decision.
+In Decision and Stress-test modes, auto-run stops when:
 
-Rooms default to text-only mode, with no workspace files or MCP tools attached to the seat threads. You can opt into workspace mode, which attaches the chosen folder with a read-only prompt instruction. Before sending, you can inspect and edit the shared context that goes to each provider. If the room's workspace contains a `COUNCIL-PREFERENCES.md` file, Council Room includes it in the prompt.
+- All models agree and have no outstanding conditions or blockers.
+- All models agree but still have conditions or blockers to resolve.
+- The models disagree and none changes its position for two consecutive complete rounds.
 
-Bots and agent threads can also use the `mod:council-room` tools (`room_start`, `room_post`, `room_round`, `room_read`, `room_close`) and subscribe to the `round_complete` trigger.
+Auto-run also stops at the room's round limit or after 10 rounds in one run. You can add rounds, steer the discussion or reopen a closed room. There's no limit on the total number of rounds.
+
+If a model times out or fails, you can retry its turn with the exact input it received.
+
+### Using the result
+
+- **Copy Markdown** copies the summary to your clipboard.
+- **Synthesize Brief** opens a draft for a decision brief.
+- **Act on Decision** opens a new agent thread to implement the decision or break it into tasks. Choose a workspace, then review the draft or launch it immediately.
+
+## Workspaces, access and bots
+
+You choose a workspace when creating a room or handing off a decision.
+
+Rooms default to text-only mode. The prompt instructs models to work from the supplied context without reading files or calling external tools. Council Room doesn't attach MCP servers to the model threads.
+
+Workspace mode lets models inspect the selected folder. The read-only restriction is a prompt instruction.
+
+If the workspace contains a `COUNCIL-PREFERENCES.md` file, Council Room loads it into the shared context. You can review, edit or clear that context before sending it to the model providers.
+
+Bots and agent threads can use the `mod:council-room` tools `room_start`, `room_post`, `room_round`, `room_read` and `room_close`. They can also subscribe to the `round_complete` trigger.
 
 ## Installation
 
-1. Download `council-room.werkmod` from [GitHub Releases](https://github.com/krider2010/council-room/releases) or the latest GitHub Actions artifact, and install it in n8n Werk.
-2. Or clone or symlink this repository into your Werk user mods folder:
-   - macOS: `~/Library/Application Support/n8n Werk/mods/council-room`
-3. Reload mods in n8n Werk, then open Council Room from the icon rail or via `Cmd+K` ("Open Council Room").
+**From a release**
+
+Download `council-room.werkmod` from [GitHub Releases](https://github.com/krider2010/council-room/releases) or the latest GitHub Actions artifact and install it in n8n Werk.
+
+**From source**
+
+Clone or symlink this repository into your Werk user mods folder. On macOS, use:
+
+```text
+~/Library/Application Support/n8n Werk/mods/council-room
+```
+
+After installation, reload mods in n8n Werk. Open Council Room from the icon rail or press `Cmd+K` and select **Open Council Room**.
 
 ## Settings
 
-Configure defaults in Settings > Mods > Council Room:
+Set the defaults under **Settings > Mods > Council Room**.
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| `defaultModels` | Gemini 4 Neon, Claude Sonnet 5.6, GPT-6.3 Astra | Comma-separated Werk model IDs pre-selected for new rooms. |
-| `maxRounds` | `3` | Initial round budget for new rooms (1 to 10; rooms can be extended past this later). |
-| `preferencesFile` | `COUNCIL-PREFERENCES.md` | Optional workspace-relative Markdown file injected into prompts when present. |
-| `defaultWorkspace` | *(blank)* | Optional workspace name or ID to pre-select in the New Room picker. Leave blank to choose manually every time. |
+| `defaultModels` | Gemini 4 Neon, Claude Sonnet 5.6, GPT-6.3 Astra | Comma-separated Werk model IDs to preselect for new rooms. |
+| `maxRounds` | `3` | Initial round limit for new rooms, from 1 to 10. You can add more rounds later. |
+| `preferencesFile` | `COUNCIL-PREFERENCES.md` | Path to an optional Markdown file that supplies shared context, relative to the workspace folder. |
+| `defaultWorkspace` | *(blank)* | Workspace name or ID to preselect for new rooms. Leave blank to choose manually each time. |
 
 ## License
 
