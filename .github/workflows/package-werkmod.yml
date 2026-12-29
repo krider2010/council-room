@@ -1,0 +1,46 @@
+name: Package .werkmod bundle
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate manifest and scripts
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Check mod.json and JS syntax
+        run: |
+          node -e "const m = JSON.parse(require('fs').readFileSync('mod.json', 'utf8')); if (!m.id || !m.host) throw new Error('Invalid mod.json');"
+          node --check app.js
+
+      - name: Build .werkmod bundle
+        run: |
+          mkdir -p dist
+          zip -r dist/council-room.werkmod mod.json host.ts panel.html styles.css app.js
+          ls -lh dist/council-room.werkmod
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: council-room-werkmod
+          path: dist/council-room.werkmod
+          retention-days: 30
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/council-room.werkmod
+          generate_release_notes: true

@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Council Room</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="cr-app">
+      <header class="cr-header">
+        <div class="cr-status-row" id="statusRow" aria-label="Bridge status"></div>
+        <div class="cr-room-bar">
+          <select id="roomSelect" class="werk-select cr-room-select" aria-label="Select room"></select>
+          <button id="toggleNewBtn" type="button" class="werk-btn werk-btn-primary">
+            <werk-icon name="plus" size="14"></werk-icon>
+            <span>New</span>
+          </button>
+        </div>
+      </header>
+
+      <section id="newRoomCard" class="werk-card cr-new-card" hidden>
+        <div class="cr-card-title">Start a New Council Room</div>
+        <form id="newRoomForm" class="cr-form">
+          <label class="cr-field">
+            <span class="cr-label">Topic</span>
+            <input
+              id="topicInput"
+              type="text"
+              class="werk-input"
+              placeholder="e.g. Should we split auth into its own service?"
+              required
+            />
+          </label>
+
+          <div class="cr-field">
+            <span class="cr-label">Participants</span>
+            <div class="cr-checks">
+              <label class="cr-check">
+                <input type="checkbox" name="participant" value="openrouter" checked />
+                <span>OpenRouter <small class="cr-muted">(Architect)</small></span>
+              </label>
+              <label class="cr-check">
+                <input type="checkbox" name="participant" value="claude" checked />
+                <span>Claude CLI <small class="cr-muted">(Pragmatic Critic)</small></span>
+              </label>
+              <label class="cr-check">
+                <input type="checkbox" name="participant" value="codex" checked />
+                <span>Codex CLI <small class="cr-muted">(Devil's Advocate)</small></span>
+              </label>
+            </div>
+          </div>
+
+          <label class="cr-field cr-rounds-field">
+            <span class="cr-label">Max rounds</span>
+            <input id="maxRoundsInput" type="number" min="1" max="10" value="3" class="werk-input" />
+          </label>
+
+          <div class="cr-form-actions">
+            <button type="submit" class="werk-btn werk-btn-primary">Create Room</button>
+            <button id="cancelNewBtn" type="button" class="werk-btn werk-btn-ghost">Cancel</button>
+          </div>
+        </form>
+      </section>
+
+      <div id="errorBanner" class="cr-error-banner" hidden></div>
+
+      <main id="roomView" class="cr-main" hidden>
+        <div class="werk-card cr-room-meta">
+          <div class="cr-room-meta-top">
+            <h2 id="roomTopic" class="cr-topic"></h2>
+            <span id="roomStatusBadge" class="werk-badge"></span>
+          </div>
+          <div class="cr-room-meta-sub">
+            <span id="roomRoundInfo" class="cr-muted"></span>
+            <span id="roomParticipants" class="cr-participants"></span>
+          </div>
+        </div>
+
+        <div id="transcript" class="cr-transcript" aria-live="polite"></div>
+
+        <footer class="cr-footer">
+          <form id="steerForm" class="cr-steer-form">
+            <textarea
+              id="steerInput"
+              class="werk-textarea cr-steer-input"
+              rows="2"
+              placeholder="Steer the discussion or inject context..."
+            ></textarea>
+            <button id="postBtn" type="submit" class="werk-btn">Post</button>
+          </form>
+
+          <div class="cr-actions">
+            <button id="runRoundBtn" type="button" class="werk-btn werk-btn-primary">
+              <werk-icon name="play" size="14"></werk-icon>
+              <span>Run Round</span>
+            </button>
+            <button id="draftBtn" type="button" class="werk-btn">
+              <werk-icon name="file-text" size="14"></werk-icon>
+              <span>Draft Plan</span>
+            </button>
+            <button id="closeBtn" type="button" class="werk-btn werk-btn-ghost">Close</button>
+            <button id="deleteBtn" type="button" class="werk-btn werk-btn-danger" title="Delete room">
+              <werk-icon name="trash-2" size="14"></werk-icon>
+            </button>
+          </div>
+        </footer>
+      </main>
+
+      <section id="emptyState" class="werk-empty cr-empty" hidden>
+        <werk-icon name="messages-square" size="28"></werk-icon>
+        <div class="cr-empty-title">No Council Rooms yet</div>
+        <p class="cr-empty-desc">
+          Start a room to let OpenRouter, Claude CLI, and Codex CLI spar on a design or plan.
+        </p>
+        <button id="emptyNewBtn" type="button" class="werk-btn werk-btn-primary">
+          Start First Room
+        </button>
+      </section>
+    </div>
+
+    <script src="app.js"></script>
+  </body>
+</html>

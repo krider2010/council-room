@@ -1,0 +1,63 @@
+{
+  "id": "council-room",
+  "name": "Council Room",
+  "description": "Shared sparring room where OpenRouter models, local Claude Code CLI, local Codex CLI, and n8n Werk threads/bots debate and converge on plans.",
+  "icon": "messages-square",
+  "group": "AI",
+  "host": "host.ts",
+  "permissions": [
+    "ui.slots",
+    "workspace.read",
+    "agent.tools",
+    "bots.read",
+    "bots.prompt",
+    "bots.triggers",
+    "threads.draft",
+    "network"
+  ],
+  "secrets": [
+    {
+      "key": "OPENROUTER_API_KEY",
+      "label": "OpenRouter API key",
+      "placeholder": "sk-or-v1-...",
+      "required": false
+    }
+  ],
+  "settings": [
+    {
+      "key": "openrouterModel",
+      "label": "OpenRouter model",
+      "type": "string",
+      "default": "anthropic/claude-sonnet-4",
+      "description": "OpenRouter model slug (for example: anthropic/claude-sonnet-4 or google/gemini-2.5-pro)."
+    },
+    {
+      "key": "claudeBin",
+      "label": "Claude CLI binary",
+      "type": "string",
+      "default": "claude",
+      "description": "Executable name or full path for the local Claude Code CLI."
+    },
+    {
+      "key": "codexBin",
+      "label": "Codex CLI binary",
+      "type": "string",
+      "default": "codex",
+      "description": "Executable name or full path for the local Codex CLI."
+    },
+    {
+      "key": "maxRounds",
+      "label": "Default max rounds",
+      "type": "number",
+      "default": 3,
+      "description": "Default maximum number of sparring rounds per room."
+    },
+    {
+      "key": "preferencesFile",
+      "label": "Preferences file",
+      "type": "string",
+      "default": "PREFERENCES.md",
+      "description": "Optional workspace-relative markdown file injected into model prompts when present."
+    }
+  ]
+}
