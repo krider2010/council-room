@@ -3,8 +3,8 @@
   const state = {
     rooms: [],
     selectedRoomId: null,
-    status: { openrouter: false, claude: false, codex: false },
-    settings: { maxRounds: 3 },
+    status: { werk: true, openrouter: false, claude: false, codex: false },
+    settings: { defaultBackend: 'werk', maxRounds: 3 },
     showNewForm: false,
   };
 
@@ -15,6 +15,10 @@
     newRoomCard: document.getElementById('newRoomCard'),
     newRoomForm: document.getElementById('newRoomForm'),
     topicInput: document.getElementById('topicInput'),
+    backendSelect: document.getElementById('backendSelect'),
+    openrouterSub: document.getElementById('openrouterSub'),
+    claudeSub: document.getElementById('claudeSub'),
+    codexSub: document.getElementById('codexSub'),
     maxRoundsInput: document.getElementById('maxRoundsInput'),
     cancelNewBtn: document.getElementById('cancelNewBtn'),
     errorBanner: document.getElementById('errorBanner'),
@@ -73,9 +77,10 @@
 
   function renderStatus() {
     const items = [
-      { label: 'OpenRouter', ok: state.status.openrouter, okText: 'Key set', badText: 'No key' },
+      { label: 'Werk Models', ok: state.status.werk, okText: 'Ready', badText: 'Unavailable' },
       { label: 'Claude CLI', ok: state.status.claude, okText: 'Ready', badText: 'Missing' },
       { label: 'Codex CLI', ok: state.status.codex, okText: 'Ready', badText: 'Missing' },
+      { label: 'OpenRouter API', ok: state.status.openrouter, okText: 'Key set', badText: 'No key' },
     ];
     els.statusRow.innerHTML = '';
     for (const item of items) {
@@ -224,6 +229,10 @@
       if (state.settings.maxRounds) {
         els.maxRoundsInput.value = String(state.settings.maxRounds);
       }
+      if (state.settings.defaultBackend && els.backendSelect) {
+        els.backendSelect.value = state.settings.defaultBackend;
+      }
+      updateParticipantHints();
       if (!state.selectedRoomId || !state.rooms.some((r) => r.id === state.selectedRoomId)) {
         state.selectedRoomId = state.rooms[0]?.id || null;
       }
@@ -250,6 +259,21 @@
     render();
   });
 
+  function updateParticipantHints() {
+    const mode = els.backendSelect?.value || state.settings.defaultBackend || 'werk';
+    if (mode === 'werk') {
+      if (els.openrouterSub) els.openrouterSub.textContent = `(Architect · ${state.settings.werkOpenrouterModel || 'Werk OpenRouter'})`;
+      if (els.claudeSub) els.claudeSub.textContent = `(Critic · ${state.settings.werkClaudeModel || 'Werk Claude'})`;
+      if (els.codexSub) els.codexSub.textContent = `(Devil's Advocate · ${state.settings.werkCodexModel || 'Werk GPT'})`;
+    } else {
+      if (els.openrouterSub) els.openrouterSub.textContent = `(Architect · ${state.settings.openrouterModel || 'OpenRouter API'})`;
+      if (els.claudeSub) els.claudeSub.textContent = `(Critic · ${state.settings.claudeBin || 'claude'} CLI)`;
+      if (els.codexSub) els.codexSub.textContent = `(Devil's Advocate · ${state.settings.codexBin || 'codex'} CLI)`;
+    }
+  }
+
+  els.backendSelect?.addEventListener('change', updateParticipantHints);
+
   els.roomSelect.addEventListener('change', () => {
     state.selectedRoomId = els.roomSelect.value || null;
     renderRoomView();
@@ -266,8 +290,10 @@
     const maxRounds = Number(els.maxRoundsInput.value) || 3;
 
     try {
+      const backend = els.backendSelect?.value || state.settings.defaultBackend || 'werk';
       const res = await api.rpc('createRoom', {
         topic,
+        backend,
         participants: checked.length > 0 ? checked : ['openrouter', 'claude', 'codex'],
         maxRounds,
       });

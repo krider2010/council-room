@@ -13,7 +13,10 @@
     "bots.prompt",
     "bots.triggers",
     "threads.draft",
-    "network"
+    "network",
+    "threads.create",
+    "threads.deliver",
+    "threads.events"
   ],
   "secrets": [
     {
@@ -25,22 +28,60 @@
   ],
   "settings": [
     {
+      "key": "defaultBackend",
+      "label": "Default backend",
+      "type": "select",
+      "default": "werk",
+      "options": [
+        {
+          "value": "werk",
+          "label": "Werk Models (reuses Werk keys & subscriptions)"
+        },
+        {
+          "value": "cli",
+          "label": "Local CLIs + Direct OpenRouter API"
+        }
+      ],
+      "description": "Choose whether new Council Rooms run on n8n Werk model threads or local CLIs."
+    },
+    {
+      "key": "werkOpenrouterModel",
+      "label": "Werk model: OpenRouter slot",
+      "type": "string",
+      "default": "openrouter/google/gemini-4-neon",
+      "description": "Werk model ID for the Architect slot in Werk Models mode (e.g. openrouter/google/gemini-4-neon or openrouter/openrouter/auto)."
+    },
+    {
+      "key": "werkClaudeModel",
+      "label": "Werk model: Claude slot",
+      "type": "string",
+      "default": "claude-subscription/claude-sonnet-5-6",
+      "description": "Werk model ID for the Pragmatic Critic slot in Werk Models mode."
+    },
+    {
+      "key": "werkCodexModel",
+      "label": "Werk model: Codex/OpenAI slot",
+      "type": "string",
+      "default": "chatgpt-subscription/gpt-6.3-astra",
+      "description": "Werk model ID for the Devil's Advocate slot in Werk Models mode."
+    },
+    {
       "key": "openrouterModel",
-      "label": "OpenRouter model",
+      "label": "Direct OpenRouter model (CLI mode)",
       "type": "string",
       "default": "anthropic/claude-sonnet-4",
-      "description": "OpenRouter model slug (for example: anthropic/claude-sonnet-4 or google/gemini-2.5-pro)."
+      "description": "OpenRouter model slug used when calling OpenRouter directly in CLI mode (requires OPENROUTER_API_KEY above)."
     },
     {
       "key": "claudeBin",
-      "label": "Claude CLI binary",
+      "label": "Claude CLI binary (CLI mode)",
       "type": "string",
       "default": "claude",
       "description": "Executable name or full path for the local Claude Code CLI."
     },
     {
       "key": "codexBin",
-      "label": "Codex CLI binary",
+      "label": "Codex CLI binary (CLI mode)",
       "type": "string",
       "default": "codex",
       "description": "Executable name or full path for the local Codex CLI."

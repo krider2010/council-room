@@ -33,20 +33,28 @@
             />
           </label>
 
+          <label class="cr-field">
+            <span class="cr-label">Backend</span>
+            <select id="backendSelect" class="werk-select">
+              <option value="werk">Werk Models (uses Werk keys &amp; subscriptions)</option>
+              <option value="cli">Local CLIs + Direct OpenRouter API</option>
+            </select>
+          </label>
+
           <div class="cr-field">
             <span class="cr-label">Participants</span>
             <div class="cr-checks">
               <label class="cr-check">
                 <input type="checkbox" name="participant" value="openrouter" checked />
-                <span>OpenRouter <small class="cr-muted">(Architect)</small></span>
+                <span>OpenRouter <small class="cr-muted" id="openrouterSub">(Architect)</small></span>
               </label>
               <label class="cr-check">
                 <input type="checkbox" name="participant" value="claude" checked />
-                <span>Claude CLI <small class="cr-muted">(Pragmatic Critic)</small></span>
+                <span>Claude <small class="cr-muted" id="claudeSub">(Pragmatic Critic)</small></span>
               </label>
               <label class="cr-check">
                 <input type="checkbox" name="participant" value="codex" checked />
-                <span>Codex CLI <small class="cr-muted">(Devil's Advocate)</small></span>
+                <span>Codex / GPT <small class="cr-muted" id="codexSub">(Devil's Advocate)</small></span>
               </label>
             </div>
           </div>
