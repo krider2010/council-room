@@ -34,26 +34,6 @@
 
       <!-- Main column -->
       <div class="cr-main-col">
-        <!-- Compact top bar (Sidebar panel) -->
-        <header class="cr-header">
-          <div class="cr-room-bar">
-            <select id="roomSelect" class="werk-select cr-room-select" aria-label="Select room"></select>
-            <button id="toggleNewBtn" type="button" class="werk-btn werk-btn-primary cr-btn-sm">
-              <werk-icon name="plus" size="14"></werk-icon>
-              <span>New</span>
-            </button>
-            <button
-              id="expandRailBtn"
-              type="button"
-              class="werk-btn werk-btn-ghost cr-icon-btn"
-              title="Open full-page Council Room"
-              aria-label="Open full-page Council Room"
-            >
-              <werk-icon name="external-link" size="14"></werk-icon>
-            </button>
-          </div>
-        </header>
-
         <div id="errorBanner" class="cr-error-banner" hidden></div>
 
         <!-- New Room Form -->
@@ -67,14 +47,15 @@
 
           <form id="newRoomForm" class="cr-form">
             <label class="cr-field">
-              <span class="cr-label">Question, topic, or decision</span>
-              <input
+              <span class="cr-label">Your question for the council</span>
+              <span class="cr-field-hint">Ask the full question here. Seated models will debate this directly in Round 1 — no separate message needed.</span>
+              <textarea
                 id="topicInput"
-                type="text"
-                class="werk-input"
-                placeholder="e.g. Should we launch usage-based pricing or keep flat tiers?"
+                class="werk-textarea cr-question-textarea"
+                rows="3"
+                placeholder="e.g. Should we launch usage-based pricing or keep flat tiers? Here's our current margin and customer mix…"
                 required
-              />
+              ></textarea>
             </label>
 
             <div class="cr-field">
@@ -214,9 +195,6 @@
                 </div>
               </div>
 
-              <!-- Compact-mode Decision Card mount (shown < 760px) -->
-              <div id="compactDecisionHost" class="cr-compact-decision-host"></div>
-
               <div class="cr-transcript-wrap">
                 <div id="transcript" class="cr-transcript"></div>
                 <button id="newRepliesBtn" type="button" class="werk-btn werk-btn-primary cr-new-replies-btn" hidden>
@@ -231,11 +209,17 @@
                     id="messageInput"
                     class="werk-textarea cr-message-input"
                     rows="2"
-                    placeholder="Steer the council, add constraints, or resolve a condition… (Enter to post)"
+                    placeholder="Steer the council, answer a condition, or add a constraint… (Enter to post & run)"
                   ></textarea>
-                  <button id="postBtn" type="submit" class="werk-btn werk-btn-ghost cr-post-btn" title="Post message">
-                    <werk-icon name="send" size="14"></werk-icon>
-                  </button>
+                  <div class="cr-composer-btns">
+                    <button id="postBtn" type="submit" class="werk-btn werk-btn-primary cr-post-btn" title="Post steering message and run next round">
+                      <werk-icon name="send" size="13"></werk-icon>
+                      <span id="postBtnLabel">Post &amp; Run</span>
+                    </button>
+                    <button id="postOnlyBtn" type="button" class="werk-btn werk-btn-ghost cr-post-only-btn" title="Post note without running a round yet">
+                      Post only
+                    </button>
+                  </div>
                 </form>
 
                 <div class="cr-actions">
@@ -289,6 +273,20 @@
           <span class="werk-badge cr-dc-state"></span>
         </div>
         <div class="cr-dc-detail"></div>
+
+        <div class="cr-dc-next" hidden>
+          <div class="cr-dc-next-text"></div>
+          <div class="cr-dc-next-actions">
+            <button type="button" class="werk-btn werk-btn-primary cr-btn-sm cr-dc-run1-btn">
+              <werk-icon name="play" size="12"></werk-icon>
+              <span>Run 1 Round</span>
+            </button>
+            <button type="button" class="werk-btn werk-btn-ghost cr-btn-sm cr-dc-add2-btn">
+              <werk-icon name="plus" size="12"></werk-icon>
+              <span>+2 Rounds</span>
+            </button>
+          </div>
+        </div>
 
         <div class="cr-dc-section cr-dc-tally-sec" hidden>
           <div class="cr-dc-sec-title">Positions</div>

@@ -115,6 +115,7 @@ interface Room {
   mode: OutcomeMode;
   options: string[];
   accessMode: AccessMode;
+  workspaceId?: string;
   sharedContext: string;
   autoRun: boolean;
   anonymous?: boolean;
@@ -299,8 +300,8 @@ function normalizeSeats(input: unknown, fallbackCsv: string): Seat[] {
 
 function clampRounds(val: unknown, fallback: number): number {
   const n = Number(val);
-  if (!Number.isFinite(n) || n < 1) return Math.max(1, Math.min(10, Math.round(fallback || 3)));
-  return Math.max(1, Math.min(10, Math.round(n)));
+  if (!Number.isFinite(n) || n < 1) return Math.max(1, Math.min(15, Math.round(fallback || 3)));
+  return Math.max(1, Math.min(15, Math.round(n)));
 }
 
 function normalizePositionKey(pos: string): string {
@@ -809,7 +810,49 @@ export default {
       defaultModels: String(ctx.settings.get('defaultModels') || DEFAULT_MODELS_CSV),
       maxRounds: clampRounds(ctx.settings.get('maxRounds'), 3),
       preferencesFile: String(ctx.settings.get('preferencesFile') || 'COUNCIL-PREFERENCES.md'),
+      defaultWorkspace: String(ctx.settings.get('defaultWorkspace') || 'Personal').trim(),
     });
+
+    const resolveSeatWorkspaceId = (
+      accessMode: AccessMode,
+      preferredWorkspaceId?: string
+    ): string | undefined => {
+      const list =
+        (typeof ctx.workspace?.workspaces === 'function'
+          ? ctx.workspace.workspaces()
+          : typeof ctx.workspace?.list === 'function'
+            ? ctx.workspace.list()
+            : []) || [];
+      const findMatch = (query?: string): string | undefined => {
+        const q = String(query || '').trim();
+        if (!q) return undefined;
+        const lower = q.toLowerCase();
+        const found = list.find(
+          (w: any) =>
+            String(w?.id || '').toLowerCase() === lower ||
+            String(w?.name || '').toLowerCase() === lower
+        );
+        return found?.id;
+      };
+
+      const settings = getSettings();
+      if (accessMode === 'workspace') {
+        return (
+          findMatch(preferredWorkspaceId) ||
+          preferredWorkspaceId ||
+          findMatch(settings.defaultWorkspace) ||
+          undefined
+        );
+      }
+      // Text-only mode: route seat threads to the configured defaultWorkspace (e.g. Personal)
+      // so omitting workspaceId never dumps threads into Werk's first work workspace.
+      return (
+        findMatch(settings.defaultWorkspace) ||
+        findMatch(preferredWorkspaceId) ||
+        preferredWorkspaceId ||
+        undefined
+      );
+    };
 
     const loadRooms = (): Record<string, Room> => {
       const raw = ctx.storage.get(STORAGE_KEY);
@@ -833,6 +876,7 @@ export default {
         mode,
         options: normalizeOptions(r.options, mode),
         accessMode: normalizeAccessMode(r.accessMode),
+        workspaceId: typeof r.workspaceId === 'string' && r.workspaceId ? r.workspaceId : undefined,
         sharedContext: typeof r.sharedContext === 'string' ? r.sharedContext : '',
         autoRun: r.autoRun !== false,
         anonymous: Boolean(r.anonymous),
@@ -1106,9 +1150,14 @@ export default {
               accessNotice,
           };
 
-          // Stage 1: enforce text-only by omitting workspaceId unless explicitly opted into workspace mode
-          if (room.accessMode === 'workspace' && workspaceId) {
-            createOpts.workspaceId = workspaceId;
+          // Route seat threads to the room's resolved workspace (Personal by default for text-only)
+          // so Werk never falls back to a work workspace when workspaceId is omitted.
+          const seatWorkspaceId = resolveSeatWorkspaceId(
+            room.accessMode,
+            room.workspaceId || workspaceId
+          );
+          if (seatWorkspaceId) {
+            createOpts.workspaceId = seatWorkspaceId;
           }
 
           const created = await ctx.threads.create(createOpts);
@@ -1311,17 +1360,34 @@ export default {
       mode?: OutcomeMode;
       options?: string[] | string;
       accessMode?: AccessMode;
+      workspaceId?: string;
       sharedContext?: string;
       autoRun?: boolean;
     }): Room => {
-      const topic = String(input?.topic || '').trim();
-      if (!topic) {
-        throw new Error('Topic is required to start a Council Room.');
+      const rawPrompt = String(input?.topic || '').trim();
+      if (!rawPrompt) {
+        throw new Error('Question or topic is required to start a Council Room.');
       }
+      const firstLine = rawPrompt.split(/\r?\n/)[0].trim();
+      const isDetailedPrompt = rawPrompt.includes('\n') || rawPrompt.length > 110;
+      const topic =
+        firstLine.length > 100 ? firstLine.slice(0, 97).trimEnd() + '…' : firstLine;
       const settings = getSettings();
       const now = Date.now();
       const seats = normalizeSeats(input?.seats ?? input?.models, settings.defaultModels);
       const mode = normalizeMode(input?.mode);
+      const accessMode = normalizeAccessMode(input?.accessMode);
+      const openingMessages: RoomMessage[] = isDetailedPrompt
+        ? [
+            {
+              id: makeId('msg'),
+              sender: 'You',
+              text: rawPrompt,
+              at: now,
+              round: 0,
+            },
+          ]
+        : [];
       const room: Room = {
         id: makeId('room'),
         topic,
@@ -1330,7 +1396,8 @@ export default {
         maxRounds: clampRounds(input?.maxRounds, settings.maxRounds),
         mode,
         options: normalizeOptions(input?.options, mode),
-        accessMode: normalizeAccessMode(input?.accessMode),
+        accessMode,
+        workspaceId: resolveSeatWorkspaceId(accessMode, input?.workspaceId),
         sharedContext: typeof input?.sharedContext === 'string' ? input.sharedContext.trim().slice(0, 6000) : '',
         autoRun: input?.autoRun !== false,
         anonymous: Boolean(input?.anonymous),
@@ -1338,7 +1405,7 @@ export default {
         seats,
         seatThreads: {},
         seatLastSeenCount: {},
-        messages: [],
+        messages: openingMessages,
         createdAt: now,
         updatedAt: now,
       };
@@ -1363,6 +1430,13 @@ export default {
         round: room.round,
       };
       room.messages = [...room.messages, msg];
+      // Steering a paused or closed room reopens it and adds a round if at max
+      if (room.status === 'closed') {
+        room.status = 'open';
+      }
+      if (room.round >= room.maxRounds) {
+        room.maxRounds = clampRounds(room.round + 1, room.round + 1);
+      }
       // Stage 2 safeguard: reset stability baseline after any user intervention
       room.stabilityResetAtRound = room.round;
       const saved = saveRoom(room);
@@ -1380,6 +1454,19 @@ export default {
       const room = getRoom(roomId);
       if (!room) throw new Error(`Room not found: ${roomId}`);
       room.status = 'open';
+      if (room.round >= room.maxRounds) {
+        room.maxRounds = clampRounds(room.round + 2, room.round + 2);
+      }
+      return saveRoom(room);
+    };
+
+    const extendRounds = (roomId: string, addRounds = 2): Room => {
+      const room = getRoom(roomId);
+      if (!room) throw new Error(`Room not found: ${roomId}`);
+      const delta = Math.max(1, Math.min(5, Math.round(Number(addRounds) || 1)));
+      room.status = 'open';
+      room.maxRounds = clampRounds(Math.max(room.maxRounds, room.round) + delta, room.round + delta);
+      room.stabilityResetAtRound = room.round;
       return saveRoom(room);
     };
 
@@ -1511,13 +1598,16 @@ export default {
       }
 
       const decision = finalRoom.decision || computeDecisionState(finalRoom);
-      const reachedTerminalOutcome =
+      const shouldPauseAuto =
         decision.outcomeState === 'unanimous' ||
         decision.outcomeState === 'unresolved_conditions' ||
         decision.outcomeState === 'stable_disagreement';
-      const shouldStopAuto = ctrl.aborted || reachedTerminalOutcome || successCount === 0 || finalRoom.round >= finalRoom.maxRounds;
+      const shouldStopAuto =
+        ctrl.aborted || shouldPauseAuto || successCount === 0 || finalRoom.round >= finalRoom.maxRounds;
 
-      if (!ctrl.aborted && (reachedTerminalOutcome || finalRoom.round >= finalRoom.maxRounds)) {
+      // Only auto-close on clean unanimous preference; keep room open on unresolved conditions,
+      // stable disagreement, or max rounds so the user can steer or add rounds without dead-ending.
+      if (!ctrl.aborted && decision.outcomeState === 'unanimous') {
         finalRoom.status = 'closed';
       }
 
@@ -1928,11 +2018,29 @@ export default {
     });
 
     ctx.rpc.handle('postMessage', async (payload: any) => {
-      return postMessage({
+      const res = postMessage({
         roomId: payload?.roomId,
         message: payload?.message,
         sender: payload?.sender || 'You',
       });
+      if (payload?.runAfter && !activeControllers.has(res.room.id)) {
+        runRoundInternal(res.room.id, payload?.workspaceId, false).catch((err) => {
+          ctx.log.warn(`Post & Run failed for room ${res.room.id}:`, err);
+        });
+      }
+      return res;
+    });
+
+    ctx.rpc.handle('extendRounds', async (payload: any) => {
+      const roomId = payload?.roomId;
+      if (!roomId) throw new Error('roomId is required.');
+      const room = extendRounds(roomId, payload?.addRounds ?? 2);
+      if (payload?.runNow && !activeControllers.has(room.id)) {
+        runRoundInternal(room.id, payload?.workspaceId, Boolean(payload?.autoRun)).catch((err) => {
+          ctx.log.warn(`Extend & Run failed for room ${room.id}:`, err);
+        });
+      }
+      return { room: getRoom(room.id) || room };
     });
 
     ctx.rpc.handle('runRound', async (payload: any) => {
@@ -2024,22 +2132,7 @@ export default {
       return { ok: true };
     });
 
-    ctx.rpc.handle('openRailPage', async () => {
-      if (typeof ctx.ui?.openRailPage === 'function') {
-        ctx.ui.openRailPage('council-workspace');
-      }
-      return { ok: true };
-    });
-
-    // --- UI Panel, Rail Page & Commands ---
-    ctx.ui.registerPanel({
-      id: 'council',
-      title: 'Council',
-      icon: 'messages-square',
-      surfaces: ['thread', 'bot'],
-      htmlFile: 'panel.html',
-    });
-
+    // --- Rail Page & Command (full-page workspace only) ---
     ctx.ui.registerRailPage({
       id: 'council-workspace',
       title: 'Council Room',
@@ -2053,15 +2146,6 @@ export default {
       icon: 'messages-square',
       run: async () => {
         ctx.ui.openRailPage('council-workspace');
-      },
-    });
-
-    ctx.ui.registerCommand({
-      id: 'open-council',
-      title: 'Open Council Sidebar',
-      icon: 'panel-right',
-      run: async () => {
-        ctx.ui.openPanel('council');
       },
     });
 

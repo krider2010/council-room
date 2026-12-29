@@ -38,6 +38,13 @@
       "type": "string",
       "default": "COUNCIL-PREFERENCES.md",
       "description": "Optional workspace-relative markdown file injected into prompts when present."
+    },
+    {
+      "key": "defaultWorkspace",
+      "label": "Default seat thread workspace",
+      "type": "string",
+      "default": "Personal",
+      "description": "Workspace name or ID where text-only Council seat threads are stored (keeps work workspaces clean)."
     }
   ]
 }

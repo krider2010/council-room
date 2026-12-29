@@ -19,7 +19,7 @@ body {
   overflow: hidden;
 }
 
-/* Shell: compact single-column by default (Sidebar panel) */
+/* Shell: Full-Page Rail Workspace */
 .cr-shell {
   display: flex;
   height: 100vh;
@@ -28,7 +28,81 @@ body {
 }
 
 .cr-sidebar {
-  display: none;
+  display: flex;
+  flex-direction: column;
+  width: 245px;
+  flex: 0 0 245px;
+  border-right: 1px solid var(--color-hairline);
+  background: var(--color-floor);
+  padding: 12px 10px;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.cr-sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cr-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 13.5px;
+  color: var(--color-ink);
+}
+
+.cr-room-list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cr-room-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 9px;
+  border-radius: var(--radius-control);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--color-body);
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+}
+
+.cr-room-item:hover {
+  background: var(--color-surface);
+}
+
+.cr-room-item.is-active {
+  background: var(--color-selected);
+  border-color: var(--color-hairline);
+}
+
+.cr-room-item-topic {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--color-ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.cr-room-item-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--color-muted);
 }
 
 .cr-main-col {
@@ -38,23 +112,21 @@ body {
   flex-direction: column;
   height: 100%;
   overflow: hidden;
-  padding: 10px;
+  padding: 14px 16px;
   gap: 8px;
 }
 
-.cr-header {
-  flex: 0 0 auto;
+.cr-field-hint {
+  font-size: 11.5px;
+  color: var(--color-muted);
+  margin-top: -1px;
 }
 
-.cr-room-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.cr-room-select {
-  flex: 1 1 auto;
-  min-width: 0;
+.cr-question-textarea {
+  min-height: 76px;
+  resize: vertical;
+  font-size: 13px !important;
+  line-height: 1.45;
 }
 
 .cr-btn-sm {
@@ -478,11 +550,34 @@ body {
 }
 
 .cr-decision-col {
-  display: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  gap: 10px;
 }
 
-.cr-compact-decision-host {
-  flex: 0 0 auto;
+.cr-dc-next {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  background: var(--color-warning-soft);
+  border: 1px solid var(--color-hairline);
+}
+
+.cr-dc-next-text {
+  font-size: 12px;
+  color: var(--color-ink);
+  line-height: 1.4;
+}
+
+.cr-dc-next-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .cr-room-meta {
@@ -1064,9 +1159,27 @@ body {
   font-size: 12.5px !important;
 }
 
+.cr-composer-btns {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
 .cr-post-btn {
   height: 38px;
-  padding: 0 10px !important;
+  padding: 0 11px !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.cr-post-only-btn {
+  height: 38px;
+  padding: 0 9px !important;
+  font-size: 12px !important;
+  white-space: nowrap;
 }
 
 .cr-actions {
@@ -1105,116 +1218,33 @@ body {
   color: var(--color-muted);
 }
 
-/* =========================================================
-   WIDE MODE (>= 760px): Full-Page Rail Workspace
-   ========================================================= */
-@media (min-width: 760px) {
+.cr-mode-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.cr-room-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 14px;
+  height: 100%;
+}
+
+@media (max-width: 900px) {
   .cr-sidebar {
-    display: flex;
-    flex-direction: column;
-    width: 245px;
-    flex: 0 0 245px;
-    border-right: 1px solid var(--color-hairline);
-    background: var(--color-floor);
-    padding: 12px 10px;
-    gap: 8px;
-    overflow: hidden;
-  }
-
-  .cr-sidebar-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
-  .cr-brand {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-weight: 600;
-    font-size: 13.5px;
-    color: var(--color-ink);
-  }
-
-  .cr-room-list {
-    flex: 1 1 auto;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .cr-room-item {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    padding: 8px 9px;
-    border-radius: var(--radius-control);
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--color-body);
-    cursor: pointer;
-    text-align: left;
-    width: 100%;
-  }
-
-  .cr-room-item:hover {
-    background: var(--color-surface);
-  }
-
-  .cr-room-item.is-active {
-    background: var(--color-selected);
-    border-color: var(--color-hairline);
-  }
-
-  .cr-room-item-topic {
-    font-size: 12.5px;
-    font-weight: 500;
-    color: var(--color-ink);
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-  }
-
-  .cr-room-item-meta {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    font-size: 11px;
-    color: var(--color-muted);
-  }
-
-  .cr-header {
-    display: none;
-  }
-
-  .cr-main-col {
-    padding: 14px 16px;
-  }
-
-  .cr-mode-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    width: 200px;
+    flex: 0 0 200px;
   }
 
   .cr-room-workspace {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 310px;
-    gap: 14px;
-    height: 100%;
+    grid-template-columns: minmax(0, 1fr);
+    overflow-y: auto;
   }
 
-  .cr-compact-decision-host {
-    display: none;
+  .cr-center-col {
+    min-height: 420px;
   }
 
   .cr-decision-col {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    overflow-y: auto;
-    gap: 10px;
+    overflow-y: visible;
   }
 }

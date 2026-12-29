@@ -30,9 +30,6 @@
     sidebarNewBtn: document.getElementById('sidebarNewBtn'),
     roomFilterInput: document.getElementById('roomFilterInput'),
     roomList: document.getElementById('roomList'),
-    roomSelect: document.getElementById('roomSelect'),
-    toggleNewBtn: document.getElementById('toggleNewBtn'),
-    expandRailBtn: document.getElementById('expandRailBtn'),
     errorBanner: document.getElementById('errorBanner'),
     newRoomCard: document.getElementById('newRoomCard'),
     closeNewBtn: document.getElementById('closeNewBtn'),
@@ -64,13 +61,14 @@
     roomSeatsRow: document.getElementById('roomSeatsRow'),
     runningBar: document.getElementById('runningBar'),
     runningText: document.getElementById('runningText'),
-    compactDecisionHost: document.getElementById('compactDecisionHost'),
     wideDecisionHost: document.getElementById('wideDecisionHost'),
     transcript: document.getElementById('transcript'),
     newRepliesBtn: document.getElementById('newRepliesBtn'),
     postForm: document.getElementById('postForm'),
     messageInput: document.getElementById('messageInput'),
     postBtn: document.getElementById('postBtn'),
+    postBtnLabel: document.getElementById('postBtnLabel'),
+    postOnlyBtn: document.getElementById('postOnlyBtn'),
     autoRunBtn: document.getElementById('autoRunBtn'),
     runRoundBtn: document.getElementById('runRoundBtn'),
     stopBtn: document.getElementById('stopBtn'),
@@ -543,26 +541,7 @@
 
   // --- Rendering Rooms & Decision Card ---
   function renderRoomLists() {
-    // Compact select
-    els.roomSelect.innerHTML = '';
-    if (state.rooms.length === 0) {
-      const opt = document.createElement('option');
-      opt.value = '';
-      opt.textContent = 'No rooms yet';
-      els.roomSelect.appendChild(opt);
-      els.roomSelect.disabled = true;
-    } else {
-      els.roomSelect.disabled = false;
-      state.rooms.forEach((r) => {
-        const opt = document.createElement('option');
-        opt.value = r.id;
-        opt.textContent = `${r.topic} (${r.round}/${r.maxRounds})`;
-        if (r.id === state.selectedRoomId) opt.selected = true;
-        els.roomSelect.appendChild(opt);
-      });
-    }
-
-    // Wide sidebar list
+    // Room list
     const q = state.roomFilter.trim().toLowerCase();
     const filtered = q
       ? state.rooms.filter(
@@ -629,6 +608,63 @@
     badge.classList.add(tone || 'cr-badge-neutral');
 
     card.querySelector('.cr-dc-detail').textContent = dec.outcomeDetail || '';
+
+    // Next-steps callout when paused without unanimous convergence
+    const nextBox = card.querySelector('.cr-dc-next');
+    const nextText = card.querySelector('.cr-dc-next-text');
+    const run1Btn = card.querySelector('.cr-dc-run1-btn');
+    const add2Btn = card.querySelector('.cr-dc-add2-btn');
+    const needsNudge =
+      !room.running &&
+      room.round > 0 &&
+      (dec.outcomeState === 'unresolved_conditions' ||
+        dec.outcomeState === 'stable_disagreement' ||
+        (room.round >= room.maxRounds && dec.outcomeState !== 'unanimous'));
+    if (needsNudge && nextBox) {
+      nextBox.hidden = false;
+      if (dec.outcomeState === 'unresolved_conditions') {
+        nextText.textContent =
+          'Auto-run paused on open conditions. Answer them in the composer below or run another round to resolve.';
+      } else if (dec.outcomeState === 'stable_disagreement') {
+        nextText.textContent =
+          'Positions held steady across rounds. Add a new constraint below or add rounds to push past the split.';
+      } else {
+        nextText.textContent =
+          'Reached max rounds without unanimous agreement. Steer below or add rounds to keep iterating.';
+      }
+      run1Btn.addEventListener('click', async () => {
+        showError('');
+        try {
+          if (room.round >= room.maxRounds || room.status === 'closed') {
+            await rpc('extendRounds', {
+              roomId: room.id,
+              addRounds: 1,
+              runNow: true,
+              autoRun: false,
+              workspaceId: ctx.workspaceId,
+            });
+          } else {
+            await rpc('runRound', { roomId: room.id, workspaceId: ctx.workspaceId });
+          }
+        } catch (err) {
+          showError(err?.message || String(err));
+        }
+      });
+      add2Btn.addEventListener('click', async () => {
+        showError('');
+        try {
+          await rpc('extendRounds', {
+            roomId: room.id,
+            addRounds: 2,
+            runNow: true,
+            autoRun: true,
+            workspaceId: ctx.workspaceId,
+          });
+        } catch (err) {
+          showError(err?.message || String(err));
+        }
+      });
+    }
 
     // Tally
     const tallySec = card.querySelector('.cr-dc-tally-sec');
@@ -978,10 +1014,8 @@
       els.runningBar.hidden = true;
     }
 
-    // Decision Card (rendered to both compact & wide mounts; CSS displays active one)
-    els.compactDecisionHost.innerHTML = '';
+    // Decision Card
     els.wideDecisionHost.innerHTML = '';
-    els.compactDecisionHost.appendChild(buildDecisionCardElement(room));
     els.wideDecisionHost.appendChild(buildDecisionCardElement(room));
 
     // Transcript
@@ -998,7 +1032,14 @@
     els.runRoundBtn.disabled = isClosed || isRunning || room.round >= room.maxRounds;
     els.closeBtn.textContent = isClosed ? 'Reopen' : 'Close';
     els.closeBtn.disabled = isRunning;
-    els.postBtn.disabled = isRunning;
+    els.postBtn.disabled = false;
+    if (els.postBtnLabel) {
+      els.postBtnLabel.textContent = isRunning ? 'Send' : 'Post & Run';
+    }
+    if (els.postOnlyBtn) {
+      els.postOnlyBtn.hidden = isRunning;
+      els.postOnlyBtn.disabled = isRunning;
+    }
   }
 
   function renderVisibility() {
@@ -1034,24 +1075,10 @@
   }
 
   // --- Event Listeners ---
-  els.toggleNewBtn.addEventListener('click', () => {
-    if (state.showNewForm) closeNewRoomForm();
-    else openNewRoomForm();
-  });
   els.sidebarNewBtn.addEventListener('click', openNewRoomForm);
   els.emptyNewBtn.addEventListener('click', openNewRoomForm);
   els.closeNewBtn.addEventListener('click', closeNewRoomForm);
   els.cancelNewBtn.addEventListener('click', closeNewRoomForm);
-
-  els.expandRailBtn.addEventListener('click', () => {
-    rpc('openRailPage').catch(() => {});
-  });
-
-  els.roomSelect.addEventListener('change', () => {
-    state.selectedRoomId = els.roomSelect.value || null;
-    state.showNewForm = false;
-    renderAll();
-  });
 
   els.roomFilterInput.addEventListener('input', () => {
     state.roomFilter = els.roomFilterInput.value;
@@ -1172,22 +1199,40 @@
     }
   });
 
-  els.postForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
+  async function submitSteeringMessage(runAfter) {
     const room = getSelectedRoom();
     const text = els.messageInput.value.trim();
     if (!room || !text) return;
     showError('');
     els.postBtn.disabled = true;
+    if (els.postOnlyBtn) els.postOnlyBtn.disabled = true;
     try {
-      await rpc('postMessage', { roomId: room.id, message: text, sender: 'You' });
+      await rpc('postMessage', {
+        roomId: room.id,
+        message: text,
+        sender: 'You',
+        runAfter: Boolean(runAfter && !room.running),
+        workspaceId: ctx.workspaceId,
+      });
       els.messageInput.value = '';
     } catch (err) {
       showError(err?.message || String(err));
     } finally {
       els.postBtn.disabled = false;
+      if (els.postOnlyBtn) els.postOnlyBtn.disabled = false;
     }
+  }
+
+  els.postForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    await submitSteeringMessage(true);
   });
+
+  if (els.postOnlyBtn) {
+    els.postOnlyBtn.addEventListener('click', async () => {
+      await submitSteeringMessage(false);
+    });
+  }
 
   els.autoRunBtn.addEventListener('click', async () => {
     const room = getSelectedRoom();
