@@ -5,7 +5,8 @@
   const state = {
     rooms: [],
     selectedRoomId: null,
-    settings: { maxRounds: 3, preferencesFile: 'COUNCIL-PREFERENCES.md' },
+    settings: { maxRounds: 3, preferencesFile: 'COUNCIL-PREFERENCES.md', defaultWorkspace: '' },
+    workspaces: [],
     defaultSeats: [],
     presets: [],
     maxSeats: 6,
@@ -42,6 +43,7 @@
     seatList: document.getElementById('seatList'),
     modelSearchInput: document.getElementById('modelSearchInput'),
     modelDropdown: document.getElementById('modelDropdown'),
+    workspaceSelect: document.getElementById('workspaceSelect'),
     accessSelector: document.getElementById('accessSelector'),
     accessDisclosure: document.getElementById('accessDisclosure'),
     providerBadges: document.getElementById('providerBadges'),
@@ -54,6 +56,7 @@
     createSubmitBtn: document.getElementById('createSubmitBtn'),
     roomView: document.getElementById('roomView'),
     roomTopic: document.getElementById('roomTopic'),
+    roomWorkspaceBadge: document.getElementById('roomWorkspaceBadge'),
     roomModeBadge: document.getElementById('roomModeBadge'),
     roomAccessBadge: document.getElementById('roomAccessBadge'),
     roomStatusBadge: document.getElementById('roomStatusBadge'),
@@ -497,6 +500,63 @@
     els.accessDisclosure.hidden = state.draftAccess !== 'workspace';
   }
 
+  function renderWorkspaceSelect() {
+    if (!els.workspaceSelect) return;
+    const prevVal = els.workspaceSelect.value;
+    els.workspaceSelect.innerHTML = '';
+
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = 'Choose a workspace…';
+    els.workspaceSelect.appendChild(placeholder);
+
+    const pref = String(state.settings?.defaultWorkspace || '').trim().toLowerCase();
+    let matchedPrefId = '';
+    state.workspaces.forEach((ws) => {
+      const opt = document.createElement('option');
+      opt.value = ws.id;
+      opt.textContent = ws.name;
+      els.workspaceSelect.appendChild(opt);
+      if (
+        pref &&
+        (ws.id.toLowerCase() === pref || ws.name.toLowerCase() === pref)
+      ) {
+        matchedPrefId = ws.id;
+      }
+    });
+
+    if (prevVal && state.workspaces.some((w) => w.id === prevVal)) {
+      els.workspaceSelect.value = prevVal;
+    } else if (matchedPrefId) {
+      els.workspaceSelect.value = matchedPrefId;
+    } else {
+      els.workspaceSelect.value = '';
+    }
+  }
+
+  async function loadContextPreviewForWorkspace(workspaceId) {
+    if (!workspaceId) {
+      els.contextPreviewInput.value = '';
+      els.contextMeta.textContent = 'Select a workspace above to check for preferences, or add shared context.';
+      return;
+    }
+    els.contextMeta.textContent = 'Checking workspace preferences…';
+    try {
+      const preview = await rpc('previewContext', { workspaceId });
+      if (preview && preview.preferencesFound) {
+        els.contextPreviewInput.value = preview.preferencesText || '';
+        els.contextMeta.textContent = `Loaded from ${preview.preferencesFile}. Edit or clear before starting.`;
+      } else {
+        els.contextPreviewInput.value = '';
+        els.contextMeta.textContent = preview?.preferencesFile
+          ? `No ${preview.preferencesFile} found in this workspace. Add optional shared context above.`
+          : 'Add optional shared context above.';
+      }
+    } catch {
+      els.contextMeta.textContent = 'Add optional shared context above.';
+    }
+  }
+
   async function openNewRoomForm() {
     showError('');
     state.showNewForm = true;
@@ -508,28 +568,14 @@
     els.maxRoundsInput.value = String(state.settings.maxRounds || 3);
     els.autoRunInput.checked = true;
     els.anonymousInput.checked = false;
+    if (els.workspaceSelect) els.workspaceSelect.value = '';
+    renderWorkspaceSelect();
     updateModeUI();
     updateAccessUI();
     renderDraftSeats();
     renderVisibility();
 
-    // Load editable context preview from host (COUNCIL-PREFERENCES.md if present)
-    els.contextMeta.textContent = 'Checking workspace preferences…';
-    try {
-      const preview = await rpc('previewContext', { workspacePath: ctx.workspacePath });
-      if (preview && preview.preferencesFound) {
-        els.contextPreviewInput.value = preview.preferencesText || '';
-        els.contextMeta.textContent = `Loaded from ${preview.preferencesFile}. Edit or clear before starting.`;
-      } else {
-        els.contextPreviewInput.value = '';
-        els.contextMeta.textContent = preview?.preferencesFile
-          ? `No ${preview.preferencesFile} found. Add optional shared context above.`
-          : 'Add optional shared context above.';
-      }
-    } catch {
-      els.contextMeta.textContent = 'Add optional shared context above.';
-    }
-
+    await loadContextPreviewForWorkspace(els.workspaceSelect ? els.workspaceSelect.value : '');
     setTimeout(() => els.topicInput.focus(), 30);
   }
 
@@ -641,10 +687,9 @@
               addRounds: 1,
               runNow: true,
               autoRun: false,
-              workspaceId: ctx.workspaceId,
             });
           } else {
-            await rpc('runRound', { roomId: room.id, workspaceId: ctx.workspaceId });
+            await rpc('runRound', { roomId: room.id });
           }
         } catch (err) {
           showError(err?.message || String(err));
@@ -658,7 +703,6 @@
             addRounds: 2,
             runNow: true,
             autoRun: true,
-            workspaceId: ctx.workspaceId,
           });
         } catch (err) {
           showError(err?.message || String(err));
@@ -773,8 +817,6 @@
         showError('');
         await rpc('draftPlan', {
           roomId: room.id,
-          threadId: ctx.threadId,
-          workspaceId: ctx.workspaceId,
         });
       } catch (err) {
         showError(err?.message || String(err));
@@ -936,7 +978,6 @@
               await rpc('retrySeat', {
                 roomId: room.id,
                 messageId: m.id,
-                workspaceId: ctx.workspaceId,
               });
             } catch (err) {
               showError(err?.message || String(err));
@@ -975,6 +1016,16 @@
     if (!room) return;
 
     els.roomTopic.textContent = room.topic;
+    if (els.roomWorkspaceBadge) {
+      const wsObj = state.workspaces.find((w) => w.id === room.workspaceId);
+      if (wsObj) {
+        els.roomWorkspaceBadge.textContent = wsObj.name;
+        els.roomWorkspaceBadge.hidden = false;
+      } else {
+        els.roomWorkspaceBadge.textContent = 'Workspace unset';
+        els.roomWorkspaceBadge.hidden = false;
+      }
+    }
     els.roomModeBadge.textContent = room.mode || 'decision';
     els.roomAccessBadge.textContent = room.accessMode === 'workspace' ? 'Workspace (RO prompt)' : 'Text-only';
     els.roomStatusBadge.textContent = room.running ? 'Running' : room.status === 'closed' ? 'Closed' : 'Open';
@@ -1065,6 +1116,7 @@
       const res = await rpc('getState');
       state.rooms = Array.isArray(res.rooms) ? res.rooms : [];
       state.settings = res.settings || state.settings;
+      state.workspaces = Array.isArray(res.workspaces) ? res.workspaces : [];
       state.defaultSeats = Array.isArray(res.defaultSeats) ? res.defaultSeats : [];
       state.presets = Array.isArray(res.presets) ? res.presets : [];
       state.maxSeats = Number(res.maxSeats || 6);
@@ -1091,6 +1143,12 @@
     state.draftMode = btn.dataset.mode || 'decision';
     updateModeUI();
   });
+
+  if (els.workspaceSelect) {
+    els.workspaceSelect.addEventListener('change', () => {
+      loadContextPreviewForWorkspace(els.workspaceSelect.value);
+    });
+  }
 
   els.accessSelector.addEventListener('click', (e) => {
     const btn = e.target.closest('.cr-access-btn');
@@ -1144,6 +1202,12 @@
     showError('');
     const topic = els.topicInput.value.trim();
     if (!topic) return;
+    const selectedWorkspaceId = els.workspaceSelect ? els.workspaceSelect.value : '';
+    if (!selectedWorkspaceId) {
+      showError('Please choose a workspace for this Council Room.');
+      if (els.workspaceSelect) els.workspaceSelect.focus();
+      return;
+    }
     if (state.draftSeats.length === 0) {
       showError('Add at least one model seat.');
       return;
@@ -1158,12 +1222,12 @@
         options: state.draftMode === 'decision' ? els.optionsInput.value : undefined,
         seats: state.draftSeats,
         accessMode: state.draftAccess,
+        workspaceId: selectedWorkspaceId,
         sharedContext: els.contextPreviewInput.value,
         autoRun,
         startNow: autoRun,
         anonymous: els.anonymousInput.checked,
         maxRounds: Number(els.maxRoundsInput.value) || 3,
-        workspaceId: ctx.workspaceId,
       });
       if (res && res.room) {
         state.rooms = [res.room, ...state.rooms.filter((r) => r.id !== res.room.id)];
@@ -1212,7 +1276,6 @@
         message: text,
         sender: 'You',
         runAfter: Boolean(runAfter && !room.running),
-        workspaceId: ctx.workspaceId,
       });
       els.messageInput.value = '';
     } catch (err) {
@@ -1239,7 +1302,7 @@
     if (!room) return;
     showError('');
     try {
-      await rpc('runAuto', { roomId: room.id, workspaceId: ctx.workspaceId });
+      await rpc('runAuto', { roomId: room.id });
     } catch (err) {
       showError(err?.message || String(err));
     }
@@ -1250,7 +1313,7 @@
     if (!room) return;
     showError('');
     try {
-      await rpc('runRound', { roomId: room.id, workspaceId: ctx.workspaceId });
+      await rpc('runRound', { roomId: room.id });
     } catch (err) {
       showError(err?.message || String(err));
     }

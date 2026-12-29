@@ -810,48 +810,87 @@ export default {
       defaultModels: String(ctx.settings.get('defaultModels') || DEFAULT_MODELS_CSV),
       maxRounds: clampRounds(ctx.settings.get('maxRounds'), 3),
       preferencesFile: String(ctx.settings.get('preferencesFile') || 'COUNCIL-PREFERENCES.md'),
-      defaultWorkspace: String(ctx.settings.get('defaultWorkspace') || 'Personal').trim(),
+      defaultWorkspace: String(ctx.settings.get('defaultWorkspace') || '').trim(),
     });
 
-    const resolveSeatWorkspaceId = (
-      accessMode: AccessMode,
-      preferredWorkspaceId?: string
-    ): string | undefined => {
-      const list =
-        (typeof ctx.workspace?.workspaces === 'function'
-          ? ctx.workspace.workspaces()
-          : typeof ctx.workspace?.list === 'function'
-            ? ctx.workspace.list()
-            : []) || [];
-      const findMatch = (query?: string): string | undefined => {
-        const q = String(query || '').trim();
-        if (!q) return undefined;
-        const lower = q.toLowerCase();
-        const found = list.find(
-          (w: any) =>
-            String(w?.id || '').toLowerCase() === lower ||
-            String(w?.name || '').toLowerCase() === lower
-        );
-        return found?.id;
-      };
-
-      const settings = getSettings();
-      if (accessMode === 'workspace') {
-        return (
-          findMatch(preferredWorkspaceId) ||
-          preferredWorkspaceId ||
-          findMatch(settings.defaultWorkspace) ||
-          undefined
-        );
+    const listWorkspaces = (): Array<{ id: string; name: string; dir: string }> => {
+      try {
+        const raw =
+          (typeof ctx.workspace?.workspaces === 'function'
+            ? ctx.workspace.workspaces()
+            : typeof ctx.workspace?.list === 'function'
+              ? ctx.workspace.list()
+              : []) || [];
+        return raw
+          .filter((w: any) => w && typeof w.id === 'string' && w.id)
+          .map((w: any) => ({
+            id: String(w.id),
+            name: String(w.name || w.id),
+            dir: Array.isArray(w.dirs) && w.dirs[0] ? String(w.dirs[0]) : '',
+          }));
+      } catch {
+        return [];
       }
-      // Text-only mode: route seat threads to the configured defaultWorkspace (e.g. Personal)
-      // so omitting workspaceId never dumps threads into Werk's first work workspace.
-      return (
-        findMatch(settings.defaultWorkspace) ||
-        findMatch(preferredWorkspaceId) ||
-        preferredWorkspaceId ||
-        undefined
+    };
+
+    // Never infer a workspace — only resolve an explicitly provided workspace ID or name.
+    const resolveExplicitWorkspaceId = (query?: string): string | undefined => {
+      const q = String(query || '').trim();
+      if (!q) return undefined;
+      const lower = q.toLowerCase();
+      const found = listWorkspaces().find(
+        (w) => w.id.toLowerCase() === lower || w.name.toLowerCase() === lower
       );
+      return found?.id;
+    };
+
+    const pickWorkspaceInteractively = async (
+      title: string,
+      message: string,
+      preferredWorkspaceId?: string
+    ): Promise<string | null> => {
+      const workspaces = listWorkspaces();
+      if (workspaces.length === 0) {
+        throw new Error('No Werk workspaces are available.');
+      }
+      if (typeof ctx.ui?.pick !== 'function') {
+        throw new Error('Workspace picker is unavailable. Specify a workspace explicitly.');
+      }
+      const ordered = preferredWorkspaceId
+        ? [
+            ...workspaces.filter((w) => w.id === preferredWorkspaceId),
+            ...workspaces.filter((w) => w.id !== preferredWorkspaceId),
+          ]
+        : workspaces;
+      const picked = await ctx.ui.pick({
+        title,
+        message,
+        placeholder: 'Choose a workspace…',
+        options: ordered.map((w) => ({
+          value: w.id,
+          label: w.name,
+          detail: w.id === preferredWorkspaceId ? 'Room workspace' : w.dir || w.id,
+        })),
+      });
+      return picked ? resolveExplicitWorkspaceId(picked) || null : null;
+    };
+
+    const ensureRoomWorkspace = async (roomId: string): Promise<string | null> => {
+      const room = getRoom(roomId);
+      if (!room) throw new Error(`Room not found: ${roomId}`);
+      const existing = resolveExplicitWorkspaceId(room.workspaceId);
+      if (existing) return existing;
+      const picked = await pickWorkspaceInteractively(
+        'Choose workspace for Council Room',
+        `Select which workspace should hold seat threads for "${room.topic}":`
+      );
+      if (!picked) return null;
+      const refreshed = getRoom(roomId);
+      if (refreshed) {
+        refreshed.workspaceId = picked;
+        saveRoom(refreshed);
+      }
+      return picked;
     };
 
     const loadRooms = (): Record<string, Room> => {
@@ -971,17 +1010,11 @@ export default {
       return [...MODEL_CATALOG, ...custom.filter((c) => !seen.has(c.modelId))];
     };
 
-    const resolveWorkspaceDir = (workspacePath?: string): string | null => {
-      if (workspacePath && typeof workspacePath === 'string') return workspacePath;
-      try {
-        const list = ctx.workspace?.workspaces?.() || ctx.workspace?.list?.() || [];
-        for (const ws of list) {
-          if (Array.isArray(ws?.dirs) && ws.dirs[0]) return ws.dirs[0];
-        }
-      } catch {
-        // ignore
-      }
-      return null;
+    const resolveWorkspaceDirById = (workspaceId?: string): string | null => {
+      const resolved = resolveExplicitWorkspaceId(workspaceId);
+      if (!resolved) return null;
+      const ws = listWorkspaces().find((w) => w.id === resolved);
+      return ws?.dir || null;
     };
 
     const readPreferences = async (cwd: string | null): Promise<{ text: string; found: boolean; file: string }> => {
@@ -1150,15 +1183,15 @@ export default {
               accessNotice,
           };
 
-          // Route seat threads to the room's resolved workspace (Personal by default for text-only)
-          // so Werk never falls back to a work workspace when workspaceId is omitted.
-          const seatWorkspaceId = resolveSeatWorkspaceId(
-            room.accessMode,
-            room.workspaceId || workspaceId
-          );
-          if (seatWorkspaceId) {
-            createOpts.workspaceId = seatWorkspaceId;
+          // Never infer a workspace — require an explicit workspaceId on the room.
+          const seatWorkspaceId = resolveExplicitWorkspaceId(room.workspaceId || workspaceId);
+          if (!seatWorkspaceId) {
+            return {
+              text: 'No workspace selected for this Council Room. Choose a workspace before running.',
+              error: true,
+            };
           }
+          createOpts.workspaceId = seatWorkspaceId;
 
           const created = await ctx.threads.create(createOpts);
           threadId = typeof created === 'string' ? created : created?.id || created?.threadId;
@@ -1361,12 +1394,22 @@ export default {
       options?: string[] | string;
       accessMode?: AccessMode;
       workspaceId?: string;
+      workspace?: string;
       sharedContext?: string;
       autoRun?: boolean;
     }): Room => {
       const rawPrompt = String(input?.topic || '').trim();
       if (!rawPrompt) {
         throw new Error('Question or topic is required to start a Council Room.');
+      }
+      const explicitWorkspaceId = resolveExplicitWorkspaceId(input?.workspaceId || input?.workspace);
+      if (!explicitWorkspaceId) {
+        const names = listWorkspaces().map((w) => w.name).join(', ');
+        throw new Error(
+          names
+            ? `Please choose a workspace for this Council Room (available: ${names}).`
+            : 'Please choose a workspace for this Council Room.'
+        );
       }
       const firstLine = rawPrompt.split(/\r?\n/)[0].trim();
       const isDetailedPrompt = rawPrompt.includes('\n') || rawPrompt.length > 110;
@@ -1397,7 +1440,7 @@ export default {
         mode,
         options: normalizeOptions(input?.options, mode),
         accessMode,
-        workspaceId: resolveSeatWorkspaceId(accessMode, input?.workspaceId),
+        workspaceId: explicitWorkspaceId,
         sharedContext: typeof input?.sharedContext === 'string' ? input.sharedContext.trim().slice(0, 6000) : '',
         autoRun: input?.autoRun !== false,
         anonymous: Boolean(input?.anonymous),
@@ -1835,7 +1878,7 @@ export default {
     const unregBotPrompt = ctx.extendBotPrompt(() =>
       [
         'You have access to the Council Room mod tools (`mod:council-room`):',
-        '- `room_start` (topic, models?, maxRounds?, mode?, options?, accessMode?, sharedContext?): open a multi-model deliberation room.',
+        '- `room_start` (topic, workspace, models?, maxRounds?, mode?, options?, accessMode?, sharedContext?): open a multi-model deliberation room in an explicit workspace.',
         '- `room_post` (roomId, message, sender?): post steering context or follow-up questions into an active room.',
         '- `room_round` (roomId): run one round where each seated model responds and states its position.',
         '- `room_read` (roomId?): read the transcript, structured decision summary, and status of a room.',
@@ -1853,6 +1896,10 @@ export default {
         type: 'object',
         properties: {
           topic: { type: 'string', description: 'Topic, idea, or decision to discuss.' },
+          workspace: {
+            type: 'string',
+            description: 'Explicit Werk workspace name or ID where seat threads will be created (required; never inferred).',
+          },
           models: {
             type: 'array',
             items: { type: 'string' },
@@ -1876,7 +1923,7 @@ export default {
           },
           sharedContext: { type: 'string', description: 'Optional shared context included in prompts.' },
         },
-        required: ['topic'],
+        required: ['topic', 'workspace'],
       },
       run: async (args: any) => {
         const room = createRoom(args || {});
@@ -1988,6 +2035,7 @@ export default {
       return {
         rooms: listRoomsSorted(),
         settings,
+        workspaces: listWorkspaces(),
         defaultSeats: parseDefaultModels(settings.defaultModels),
         presets: getMergedCatalog(),
         werkReady: typeof ctx.threads?.create === 'function',
@@ -1996,7 +2044,7 @@ export default {
     });
 
     ctx.rpc.handle('previewContext', async (payload: any) => {
-      const cwd = resolveWorkspaceDir(payload?.workspacePath);
+      const cwd = resolveWorkspaceDirById(payload?.workspaceId);
       const prefs = await readPreferences(cwd);
       return {
         workspacePath: cwd || '',
@@ -2010,7 +2058,7 @@ export default {
       const room = createRoom(payload || {});
       if (payload?.autoRun && payload?.startNow) {
         // Kick off auto-run in background so createRoom returns immediately
-        runRoundInternal(room.id, payload?.workspaceId, true).catch((err) => {
+        runRoundInternal(room.id, room.workspaceId, true).catch((err) => {
           ctx.log.warn(`Auto-run failed for room ${room.id}:`, err);
         });
       }
@@ -2024,9 +2072,12 @@ export default {
         sender: payload?.sender || 'You',
       });
       if (payload?.runAfter && !activeControllers.has(res.room.id)) {
-        runRoundInternal(res.room.id, payload?.workspaceId, false).catch((err) => {
-          ctx.log.warn(`Post & Run failed for room ${res.room.id}:`, err);
-        });
+        const wsId = await ensureRoomWorkspace(res.room.id);
+        if (wsId) {
+          runRoundInternal(res.room.id, wsId, false).catch((err) => {
+            ctx.log.warn(`Post & Run failed for room ${res.room.id}:`, err);
+          });
+        }
       }
       return res;
     });
@@ -2036,9 +2087,12 @@ export default {
       if (!roomId) throw new Error('roomId is required.');
       const room = extendRounds(roomId, payload?.addRounds ?? 2);
       if (payload?.runNow && !activeControllers.has(room.id)) {
-        runRoundInternal(room.id, payload?.workspaceId, Boolean(payload?.autoRun)).catch((err) => {
-          ctx.log.warn(`Extend & Run failed for room ${room.id}:`, err);
-        });
+        const wsId = await ensureRoomWorkspace(room.id);
+        if (wsId) {
+          runRoundInternal(room.id, wsId, Boolean(payload?.autoRun)).catch((err) => {
+            ctx.log.warn(`Extend & Run failed for room ${room.id}:`, err);
+          });
+        }
       }
       return { room: getRoom(room.id) || room };
     });
@@ -2046,15 +2100,19 @@ export default {
     ctx.rpc.handle('runRound', async (payload: any) => {
       const roomId = payload?.roomId;
       if (!roomId) throw new Error('roomId is required.');
-      if (payload?.wait) {
-        return await runRoundInternal(roomId, payload?.workspaceId, false);
-      }
       const room = getRoom(roomId);
       if (!room) throw new Error(`Room not found: ${roomId}`);
       if (room.status !== 'open') throw new Error('Room is closed. Reopen it before running another round.');
       if (activeControllers.has(roomId)) throw new Error('A round is already running for this room.');
 
-      runRoundInternal(roomId, payload?.workspaceId, false).catch((err) => {
+      const wsId = await ensureRoomWorkspace(roomId);
+      if (!wsId) return { ok: false, cancelled: true, roomId };
+
+      if (payload?.wait) {
+        return await runRoundInternal(roomId, wsId, false);
+      }
+
+      runRoundInternal(roomId, wsId, false).catch((err) => {
         ctx.log.warn(`Run round failed for room ${roomId}:`, err);
       });
       return { ok: true, started: true, roomId };
@@ -2068,7 +2126,10 @@ export default {
       if (room.status !== 'open') throw new Error('Room is closed. Reopen it before running.');
       if (activeControllers.has(roomId)) throw new Error('A round is already running for this room.');
 
-      runRoundInternal(roomId, payload?.workspaceId, true).catch((err) => {
+      const wsId = await ensureRoomWorkspace(roomId);
+      if (!wsId) return { ok: false, cancelled: true, roomId };
+
+      runRoundInternal(roomId, wsId, true).catch((err) => {
         ctx.log.warn(`Auto-run failed for room ${roomId}:`, err);
       });
       return { ok: true, started: true, roomId };
@@ -2078,14 +2139,18 @@ export default {
       const roomId = payload?.roomId;
       const messageId = payload?.messageId;
       if (!roomId || !messageId) throw new Error('roomId and messageId are required.');
-      if (payload?.wait) {
-        return await retrySeatInternal(roomId, messageId, payload?.workspaceId);
-      }
       const room = getRoom(roomId);
       if (!room) throw new Error(`Room not found: ${roomId}`);
       if (activeControllers.has(roomId)) throw new Error('A round or retry is already running for this room.');
 
-      retrySeatInternal(roomId, messageId, payload?.workspaceId).catch((err) => {
+      const wsId = await ensureRoomWorkspace(roomId);
+      if (!wsId) return { ok: false, cancelled: true, roomId, messageId };
+
+      if (payload?.wait) {
+        return await retrySeatInternal(roomId, messageId, wsId);
+      }
+
+      retrySeatInternal(roomId, messageId, wsId).catch((err) => {
         ctx.log.warn(`Retry seat failed for room ${roomId}:`, err);
       });
       return { ok: true, started: true, roomId, messageId };
@@ -2124,12 +2189,22 @@ export default {
     ctx.rpc.handle('draftPlan', async (payload: any) => {
       const room = getRoom(payload?.roomId);
       if (!room) throw new Error(`Room not found: ${payload?.roomId}`);
+      const explicitFromPayload = resolveExplicitWorkspaceId(payload?.workspaceId);
+      const targetWorkspaceId =
+        explicitFromPayload ||
+        (await pickWorkspaceInteractively(
+          'Synthesize Brief',
+          `Choose which workspace to open the decision brief for "${room.topic}" in:`,
+          room.workspaceId
+        ));
+      if (!targetWorkspaceId) {
+        return { ok: false, cancelled: true };
+      }
       ctx.threads.draft({
         prompt: buildDraftPrompt(room),
-        threadId: payload?.threadId || undefined,
-        workspaceId: payload?.workspaceId || undefined,
+        workspaceId: targetWorkspaceId,
       });
-      return { ok: true };
+      return { ok: true, workspaceId: targetWorkspaceId };
     });
 
     // --- Rail Page & Command (full-page workspace only) ---

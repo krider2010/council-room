@@ -115,6 +115,13 @@
               </div>
             </div>
 
+            <!-- Explicit Workspace Selection (never inferred) -->
+            <label class="cr-field">
+              <span class="cr-label">Workspace</span>
+              <span class="cr-field-hint">Seat threads for this room will be created in this workspace.</span>
+              <select id="workspaceSelect" class="werk-select" required></select>
+            </label>
+
             <!-- Stage 1: Seat Access & Editable Context Preview -->
             <div class="cr-field">
               <span class="cr-label">Seat access</span>
@@ -180,6 +187,7 @@
                 <div class="cr-room-meta-top">
                   <h2 id="roomTopic" class="cr-topic"></h2>
                   <div class="cr-meta-badges">
+                    <span id="roomWorkspaceBadge" class="werk-badge cr-badge-neutral" hidden></span>
                     <span id="roomModeBadge" class="werk-badge cr-badge-neutral"></span>
                     <span id="roomAccessBadge" class="werk-badge cr-badge-neutral"></span>
                     <span id="roomStatusBadge" class="werk-badge"></span>

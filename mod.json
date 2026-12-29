@@ -41,10 +41,10 @@
     },
     {
       "key": "defaultWorkspace",
-      "label": "Default seat thread workspace",
+      "label": "Preferred default workspace",
       "type": "string",
-      "default": "Personal",
-      "description": "Workspace name or ID where text-only Council seat threads are stored (keeps work workspaces clean)."
+      "default": "",
+      "description": "Optional workspace name or ID to pre-select in the New Room picker. Leave blank to always pick manually."
     }
   ]
 }
