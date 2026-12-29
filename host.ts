@@ -2,10 +2,38 @@ import crypto from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
+type AccessMode = 'text-only' | 'workspace';
+type OutcomeMode = 'decision' | 'stress-test' | 'ideas' | 'open';
+type OutcomeState =
+  | 'pending'
+  | 'in_progress'
+  | 'unanimous'
+  | 'unresolved_conditions'
+  | 'stable_disagreement'
+  | 'complete';
+
 interface Seat {
   id: string;
   label: string;
   modelId: string;
+}
+
+interface SnapshotMessage {
+  id: string;
+  sender: string;
+  seatId?: string;
+  seatAlias?: string;
+  text: string;
+  position?: string;
+  condition?: string;
+  blocker?: string;
+  agreed?: boolean;
+}
+
+interface TurnSnapshot {
+  round: number;
+  isDeltaTurn: boolean;
+  messages: SnapshotMessage[];
 }
 
 interface RoomMessage {
@@ -16,8 +44,66 @@ interface RoomMessage {
   modelId?: string;
   text: string;
   at: number;
+  round: number;
+  position?: string;
+  condition?: string;
+  blocker?: string;
   agreed?: boolean;
   error?: boolean;
+  inputSnapshot?: TurnSnapshot;
+}
+
+interface TallyEntry {
+  key: string;
+  label: string;
+  count: number;
+  seats: Array<{
+    seatId: string;
+    label: string;
+    modelId: string;
+    messageId: string;
+  }>;
+}
+
+interface ConditionEntry {
+  seatId: string;
+  seatLabel: string;
+  type: 'condition' | 'blocker';
+  text: string;
+  round: number;
+  messageId: string;
+}
+
+interface PositionShift {
+  seatId: string;
+  seatLabel: string;
+  fromRound: number;
+  toRound: number;
+  fromPosition: string;
+  toPosition: string;
+  messageId: string;
+  precedingMessageId?: string;
+}
+
+interface SeatPositionSummary {
+  position?: string;
+  condition?: string;
+  blocker?: string;
+  round: number;
+  messageId: string;
+  error?: boolean;
+}
+
+interface DecisionSummary {
+  outcomeState: OutcomeState;
+  outcomeLabel: string;
+  outcomeDetail: string;
+  completedRounds: number;
+  tally: TallyEntry[];
+  conditions: ConditionEntry[];
+  shifts: PositionShift[];
+  seatPositions: Record<string, SeatPositionSummary>;
+  markdown: string;
 }
 
 interface Room {
@@ -26,7 +112,13 @@ interface Room {
   status: 'open' | 'closed';
   round: number;
   maxRounds: number;
+  mode: OutcomeMode;
+  options: string[];
+  accessMode: AccessMode;
+  sharedContext: string;
+  autoRun: boolean;
   anonymous?: boolean;
+  stabilityResetAtRound: number;
   seats: Seat[];
   seatThreads: Record<string, string>;
   seatLastSeenCount: Record<string, number>;
@@ -34,11 +126,14 @@ interface Room {
   createdAt: number;
   updatedAt: number;
   running?: boolean;
+  autoRunning?: boolean;
   activeSeats?: string[];
+  decision?: DecisionSummary;
 }
 
 interface RoomRunController {
   aborted: boolean;
+  autoRunning: boolean;
   activeSeats: Set<string>;
   cancelers: Set<() => void>;
 }
@@ -83,15 +178,6 @@ const MODEL_CATALOG: CatalogModel[] = [
 const PRESET_MODELS = MODEL_CATALOG;
 const CUSTOM_MODELS_KEY = 'customModels';
 
-function providerFromModelId(modelId: string): string {
-  const id = String(modelId || '');
-  if (id.startsWith('claude-subscription/')) return 'Claude';
-  if (id.startsWith('chatgpt-subscription/')) return 'ChatGPT';
-  if (id.startsWith('openrouter/')) return 'OpenRouter';
-  const first = id.split('/')[0];
-  return first ? first.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Custom';
-}
-
 const DEFAULT_MODELS_CSV =
   'openrouter/google/gemini-4-neon, claude-subscription/claude-sonnet-5-6, chatgpt-subscription/gpt-6.3-astra';
 
@@ -100,9 +186,20 @@ const WERK_TURN_TIMEOUT_MS = 180_000;
 const POLL_INTERVAL_MS = 1_500;
 const MAX_SEATS = 6;
 
+const STRESS_TEST_OPTIONS = ['Proceed', 'Proceed with changes', 'Block'];
+
 let stopped = false;
 const activeControllers = new Map<string, RoomRunController>();
 const unregisterCallbacks: Array<() => void> = [];
+
+function providerFromModelId(modelId: string): string {
+  const id = String(modelId || '');
+  if (id.startsWith('claude-subscription/')) return 'Claude';
+  if (id.startsWith('chatgpt-subscription/')) return 'ChatGPT';
+  if (id.startsWith('openrouter/')) return 'OpenRouter';
+  const first = id.split('/')[0];
+  return first ? first.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Custom';
+}
 
 function seatAliasForIndex(index: number): string {
   const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
@@ -117,10 +214,46 @@ function labelFromModelId(modelId: string): string {
   const known = PRESET_MODELS.find((p) => p.modelId === modelId);
   if (known) return known.label;
   const last = String(modelId || '').split('/').pop() || modelId;
-  return last
-    .replace(/[-_]+/g, ' ')
-    .replace(/\b\w/g, (c) => c.toUpperCase())
-    .trim() || modelId;
+  return (
+    last
+      .replace(/[-_]+/g, ' ')
+      .replace(/\b\w/g, (c) => c.toUpperCase())
+      .trim() || modelId
+  );
+}
+
+function normalizeMode(val: unknown): OutcomeMode {
+  const v = String(val || '').toLowerCase().trim();
+  if (v === 'stress-test' || v === 'ideas' || v === 'open' || v === 'decision') {
+    return v;
+  }
+  return 'decision';
+}
+
+function normalizeAccessMode(val: unknown): AccessMode {
+  return String(val || '').toLowerCase().trim() === 'workspace' ? 'workspace' : 'text-only';
+}
+
+function normalizeOptions(val: unknown, mode: OutcomeMode): string[] {
+  if (mode === 'stress-test') {
+    if (Array.isArray(val) && val.length > 0) {
+      const cleaned = val.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 8);
+      if (cleaned.length > 0) return cleaned;
+    }
+    return [...STRESS_TEST_OPTIONS];
+  }
+  if (mode !== 'decision') return [];
+  if (Array.isArray(val)) {
+    return val.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 8);
+  }
+  if (typeof val === 'string' && val.trim()) {
+    return val
+      .split(/[,\n]/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 8);
+  }
+  return [];
 }
 
 function parseDefaultModels(csv: string): Seat[] {
@@ -170,6 +303,369 @@ function clampRounds(val: unknown, fallback: number): number {
   return Math.max(1, Math.min(10, Math.round(n)));
 }
 
+function normalizePositionKey(pos: string): string {
+  return String(pos || '')
+    .toLowerCase()
+    .replace(/[`*_~"'()[\]]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function cleanFieldValue(val: string): string {
+  const cleaned = String(val || '')
+    .replace(/^\*\*|\*\*$/g, '')
+    .replace(/^[*_`]+|[*_`]+$/g, '')
+    .trim();
+  if (!cleaned) return '';
+  if (/^(none|n\/a|na|nil|-|—|no blockers?|no conditions?)\.?$/i.test(cleaned)) {
+    return '';
+  }
+  return cleaned;
+}
+
+function parseStructuredReply(
+  text: string,
+  mode: OutcomeMode,
+  options: string[]
+): { position?: string; condition?: string; blocker?: string } {
+  if (mode !== 'decision' && mode !== 'stress-test') return {};
+  const lines = String(text || '').split(/\r?\n/);
+  let position: string | undefined;
+  let condition: string | undefined;
+  let blocker: string | undefined;
+
+  // Scan top ~14 lines for structured headers (handles bold/bullet variants)
+  const scanLimit = Math.min(lines.length, 16);
+  for (let i = 0; i < scanLimit; i++) {
+    const rawLine = lines[i].trim();
+    if (!rawLine) continue;
+    const stripped = rawLine
+      .replace(/^[-*•>\s]+/, '')
+      .replace(/^\*\*/, '')
+      .replace(/\*\*:/, ':')
+      .replace(/^__/, '')
+      .replace(/__:/, ':')
+      .trim();
+
+    const posMatch = stripped.match(/^position\s*[:\-–—]\s*(.+)$/i);
+    if (posMatch && !position) {
+      const rawPos = cleanFieldValue(posMatch[1].replace(/\*\*$/g, ''));
+      if (rawPos) {
+        // Snap to configured option if it closely matches
+        const norm = normalizePositionKey(rawPos);
+        const exactOpt = options.find((o) => normalizePositionKey(o) === norm);
+        const prefixOpt = !exactOpt
+          ? options.find((o) => norm.startsWith(normalizePositionKey(o)) || normalizePositionKey(o).startsWith(norm))
+          : undefined;
+        position = exactOpt || prefixOpt || rawPos.slice(0, 80);
+      }
+      continue;
+    }
+
+    const condMatch = stripped.match(/^condition\s*[:\-–—]\s*(.+)$/i);
+    if (condMatch && !condition) {
+      const val = cleanFieldValue(condMatch[1].replace(/\*\*$/g, ''));
+      if (val) condition = val;
+      continue;
+    }
+
+    const blockMatch = stripped.match(/^blocker\s*[:\-–—]\s*(.+)$/i);
+    if (blockMatch && !blocker) {
+      const val = cleanFieldValue(blockMatch[1].replace(/\*\*$/g, ''));
+      if (val) blocker = val;
+      continue;
+    }
+  }
+
+  return { position, condition, blocker };
+}
+
+function buildDecisionMarkdown(room: Room, summary: Omit<DecisionSummary, 'markdown'>): string {
+  const lines: string[] = [];
+  lines.push(`# Council Decision: ${room.topic}`);
+  lines.push('');
+  lines.push(
+    `- **Outcome:** ${summary.outcomeLabel}${summary.outcomeDetail ? ` — ${summary.outcomeDetail}` : ''}`
+  );
+  lines.push(
+    `- **Mode:** ${room.mode} | **Access:** ${room.accessMode === 'workspace' ? 'Workspace (prompt-enforced read-only)' : 'Text-only'} | **Rounds:** ${room.round}/${room.maxRounds}`
+  );
+  lines.push(`- **Seats:** ${room.seats.map((s) => `${s.label} (${s.modelId})`).join(', ')}`);
+
+  if (summary.tally.length > 0) {
+    lines.push('');
+    lines.push('## Positions');
+    for (const item of summary.tally) {
+      const seatNames = item.seats.map((s) => s.label).join(', ');
+      lines.push(`- **${item.label}** (${item.count}/${room.seats.length}): ${seatNames}`);
+    }
+  }
+
+  if (summary.conditions.length > 0) {
+    lines.push('');
+    lines.push('## Conditions & Blockers');
+    for (const c of summary.conditions) {
+      const tag = c.type === 'blocker' ? 'Blocker' : 'Condition';
+      lines.push(`- **${tag}** (${c.seatLabel}, R${c.round}): ${c.text}`);
+    }
+  }
+
+  if (summary.shifts.length > 0) {
+    lines.push('');
+    lines.push('## Position Shifts');
+    for (const s of summary.shifts) {
+      lines.push(`- **${s.seatLabel}** (R${s.fromRound} -> R${s.toRound}): ${s.fromPosition} -> ${s.toPosition}`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+function computeDecisionState(room: Room): DecisionSummary {
+  const seatIds = room.seats.map((s) => s.id);
+  const seatMap = new Map(room.seats.map((s) => [s.id, s]));
+  const isPositionMode = room.mode === 'decision' || room.mode === 'stress-test';
+
+  // Group seat messages by round (only non-error seat messages count toward completed rounds)
+  const roundSeatMessages = new Map<number, Map<string, RoomMessage>>();
+  const latestSeatMessage = new Map<string, RoomMessage>();
+  const seatPositions: Record<string, SeatPositionSummary> = {};
+
+  for (const m of room.messages) {
+    if (!m.seatId || !seatMap.has(m.seatId)) continue;
+    const r = Number(m.round || 1);
+    if (!m.error) {
+      latestSeatMessage.set(m.seatId, m);
+      if (!roundSeatMessages.has(r)) roundSeatMessages.set(r, new Map());
+      roundSeatMessages.get(r)!.set(m.seatId, m);
+      seatPositions[m.seatId] = {
+        position: m.position,
+        condition: m.condition,
+        blocker: m.blocker,
+        round: r,
+        messageId: m.id,
+        error: false,
+      };
+    } else if (!seatPositions[m.seatId]) {
+      seatPositions[m.seatId] = {
+        round: r,
+        messageId: m.id,
+        error: true,
+      };
+    }
+  }
+
+  // Determine which rounds are "complete" (every seat produced a non-error reply)
+  const completeRoundNums: number[] = [];
+  const allRoundsSorted = Array.from(roundSeatMessages.keys()).sort((a, b) => a - b);
+  for (const r of allRoundsSorted) {
+    const map = roundSeatMessages.get(r)!;
+    if (seatIds.length > 0 && seatIds.every((id) => map.has(id))) {
+      completeRoundNums.push(r);
+    }
+  }
+
+  // Build vote tally from latest non-error message per seat
+  const tallyMap = new Map<string, TallyEntry>();
+  const conditions: ConditionEntry[] = [];
+
+  for (const seat of room.seats) {
+    const m = latestSeatMessage.get(seat.id);
+    if (!m) continue;
+    if (isPositionMode && m.position) {
+      const key = normalizePositionKey(m.position);
+      if (!tallyMap.has(key)) {
+        tallyMap.set(key, {
+          key,
+          label: m.position,
+          count: 0,
+          seats: [],
+        });
+      }
+      const entry = tallyMap.get(key)!;
+      entry.count += 1;
+      entry.seats.push({
+        seatId: seat.id,
+        label: seat.label,
+        modelId: seat.modelId,
+        messageId: m.id,
+      });
+    }
+    if (m.condition) {
+      conditions.push({
+        seatId: seat.id,
+        seatLabel: seat.label,
+        type: 'condition',
+        text: m.condition,
+        round: m.round || 1,
+        messageId: m.id,
+      });
+    }
+    if (m.blocker) {
+      conditions.push({
+        seatId: seat.id,
+        seatLabel: seat.label,
+        type: 'blocker',
+        text: m.blocker,
+        round: m.round || 1,
+        messageId: m.id,
+      });
+    }
+  }
+
+  const tally = Array.from(tallyMap.values()).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+
+  // Build raw position shift diff across rounds (with preceding message ID so user can inspect)
+  const shifts: PositionShift[] = [];
+  if (isPositionMode && allRoundsSorted.length >= 2) {
+    const msgIndexMap = new Map<string, number>();
+    room.messages.forEach((m, idx) => msgIndexMap.set(m.id, idx));
+
+    for (const seat of room.seats) {
+      let prevRound: number | null = null;
+      let prevPos: string | null = null;
+      for (const r of allRoundsSorted) {
+        const m = roundSeatMessages.get(r)?.get(seat.id);
+        if (!m || !m.position) continue;
+        if (prevPos !== null && prevRound !== null && normalizePositionKey(m.position) !== normalizePositionKey(prevPos)) {
+          const idx = msgIndexMap.get(m.id) ?? -1;
+          let precedingMessageId: string | undefined;
+          for (let j = idx - 1; j >= 0; j--) {
+            const candidate = room.messages[j];
+            if (!candidate.error && candidate.seatId !== seat.id) {
+              precedingMessageId = candidate.id;
+              break;
+            }
+          }
+          shifts.push({
+            seatId: seat.id,
+            seatLabel: seat.label,
+            fromRound: prevRound,
+            toRound: r,
+            fromPosition: prevPos,
+            toPosition: m.position,
+            messageId: m.id,
+            precedingMessageId,
+          });
+        }
+        prevRound = r;
+        prevPos = m.position;
+      }
+    }
+  }
+
+  // Compute OutcomeState
+  let outcomeState: OutcomeState = 'pending';
+  let outcomeLabel = 'Ready';
+  let outcomeDetail = 'Start a round to collect independent positions.';
+
+  if (room.messages.length === 0 && room.round === 0) {
+    outcomeState = 'pending';
+    outcomeLabel = 'Ready';
+    outcomeDetail = 'Start a round to collect independent positions.';
+  } else if (!isPositionMode) {
+    if (room.status === 'closed' || room.round >= room.maxRounds) {
+      outcomeState = 'complete';
+      outcomeLabel = 'Complete';
+      outcomeDetail = `Finished ${room.round} of ${room.maxRounds} rounds (${room.mode} mode).`;
+    } else {
+      outcomeState = 'in_progress';
+      outcomeLabel = 'In progress';
+      outcomeDetail = `Round ${room.round} of ${room.maxRounds} (${room.mode} mode).`;
+    }
+  } else {
+    // Decision or Stress-test mode: evaluate only complete rounds for convergence & stability
+    const latestCompleteRound = completeRoundNums[completeRoundNums.length - 1];
+    if (latestCompleteRound !== undefined) {
+      const latestMap = roundSeatMessages.get(latestCompleteRound)!;
+      const latestPositions = seatIds.map((id) => latestMap.get(id)?.position || '');
+      const allHavePosition = latestPositions.every((p) => Boolean(p));
+      const uniqueKeys = new Set(latestPositions.map((p) => normalizePositionKey(p)));
+
+      if (allHavePosition && uniqueKeys.size === 1) {
+        const chosenLabel = latestMap.get(seatIds[0])!.position!;
+        const latestHasConditions = seatIds.some((id) => {
+          const msg = latestMap.get(id);
+          return Boolean(msg?.condition || msg?.blocker);
+        });
+        if (latestHasConditions) {
+          outcomeState = 'unresolved_conditions';
+          outcomeLabel = 'Unresolved conditions';
+          outcomeDetail = `All ${seatIds.length} seats chose "${chosenLabel}", but conditions or blockers remain.`;
+        } else {
+          outcomeState = 'unanimous';
+          outcomeLabel = 'Unanimous preference';
+          outcomeDetail = `All ${seatIds.length} seats converged on "${chosenLabel}" with no blockers.`;
+        }
+      } else {
+        // Check stable disagreement: 2 consecutive complete rounds AFTER stabilityResetAtRound with identical positions
+        const eligibleComplete = completeRoundNums.filter((r) => r > (room.stabilityResetAtRound || 0));
+        let isStableDisagreement = false;
+        if (eligibleComplete.length >= 2) {
+          const rPrev = eligibleComplete[eligibleComplete.length - 2];
+          const rCurr = eligibleComplete[eligibleComplete.length - 1];
+          const prevMap = roundSeatMessages.get(rPrev)!;
+          const currMap = roundSeatMessages.get(rCurr)!;
+          const bothHavePositions = seatIds.every(
+            (id) => Boolean(prevMap.get(id)?.position) && Boolean(currMap.get(id)?.position)
+          );
+          if (bothHavePositions) {
+            const unchanged = seatIds.every(
+              (id) =>
+                normalizePositionKey(prevMap.get(id)!.position!) ===
+                normalizePositionKey(currMap.get(id)!.position!)
+            );
+            if (unchanged) {
+              isStableDisagreement = true;
+            }
+          }
+        }
+
+        if (isStableDisagreement) {
+          outcomeState = 'stable_disagreement';
+          outcomeLabel = 'Stable disagreement';
+          outcomeDetail = `Positions held steady across 2 consecutive rounds (${tally.map((t) => `${t.label}: ${t.count}`).join(', ')}).`;
+        } else if (room.status === 'closed' || room.round >= room.maxRounds) {
+          outcomeState = 'complete';
+          outcomeLabel = 'Split decision';
+          outcomeDetail = tally.length > 0
+            ? tally.map((t) => `${t.label} (${t.count})`).join(' vs ')
+            : `Completed ${room.round} rounds.`;
+        } else {
+          outcomeState = 'in_progress';
+          outcomeLabel = 'In progress';
+          outcomeDetail = tally.length > 0
+            ? `Current split: ${tally.map((t) => `${t.label} (${t.count})`).join(', ')}.`
+            : `Round ${room.round} of ${room.maxRounds}.`;
+        }
+      }
+    } else {
+      outcomeState = 'in_progress';
+      outcomeLabel = 'In progress';
+      outcomeDetail =
+        room.round > 0
+          ? `Round ${room.round} incomplete (some seats errored or are still running).`
+          : 'Waiting for first completed round.';
+    }
+  }
+
+  const base = {
+    outcomeState,
+    outcomeLabel,
+    outcomeDetail,
+    completedRounds: completeRoundNums.length,
+    tally,
+    conditions,
+    shifts,
+    seatPositions,
+  };
+
+  return {
+    ...base,
+    markdown: buildDecisionMarkdown(room, base),
+  };
+}
+
 function extractTextFromContent(content: unknown): string {
   if (typeof content === 'string') return content.trim();
   if (Array.isArray(content)) {
@@ -179,7 +675,6 @@ function extractTextFromContent(content: unknown): string {
         parts.push(block.trim());
       } else if (block && typeof block === 'object') {
         const b: any = block;
-        // Skip tool calls / reasoning blocks when looking for visible assistant text
         if (b.type === 'tool_use' || b.type === 'tool_call' || b.type === 'thinking' || b.type === 'reasoning') {
           continue;
         }
@@ -197,7 +692,6 @@ function extractAssistantTextFromEvent(ev: any): string {
   const type = String(ev.type || ev.kind || '').toLowerCase();
   const role = String(ev.role || ev.message?.role || ev.payload?.role || ev.data?.role || '').toLowerCase();
 
-  // Explicitly skip user/tool/system events
   if (role && role !== 'assistant') return '';
   if (
     type.includes('user') ||
@@ -250,9 +744,6 @@ function extractAssistantTextFromEvent(ev: any): string {
 function extractLastAssistantText(events: unknown): string {
   if (!Array.isArray(events) || events.length === 0) return '';
 
-  // Werk thread events stream assistant text as { type: 'assistant.delta', text: '...' }
-  // Find the latest turn (from the last turn.started, or 0) and collect assistant.delta segments
-  // split by tool calls so we return the final assistant reply cleanly.
   let startIdx = 0;
   for (let i = events.length - 1; i >= 0; i--) {
     const t = String((events[i] as any)?.type || '').toLowerCase();
@@ -280,7 +771,6 @@ function extractLastAssistantText(events: unknown): string {
     return segments[segments.length - 1];
   }
 
-  // Fallback for non-delta assistant message event shapes
   for (let i = events.length - 1; i >= startIdx; i--) {
     const text = extractAssistantTextFromEvent(events[i]);
     if (text) return text;
@@ -333,68 +823,116 @@ export default {
 
     const normalizeRoom = (r: any): Room => {
       const ctrl = activeControllers.get(r.id);
-      return {
+      const mode = normalizeMode(r.mode);
+      const room: Room = {
         id: r.id,
         topic: r.topic || 'Untitled',
         status: r.status === 'closed' ? 'closed' : 'open',
         round: Number(r.round || 0),
         maxRounds: clampRounds(r.maxRounds, 3),
+        mode,
+        options: normalizeOptions(r.options, mode),
+        accessMode: normalizeAccessMode(r.accessMode),
+        sharedContext: typeof r.sharedContext === 'string' ? r.sharedContext : '',
+        autoRun: r.autoRun !== false,
         anonymous: Boolean(r.anonymous),
+        stabilityResetAtRound: Number(r.stabilityResetAtRound || 0),
         seats: Array.isArray(r.seats) ? r.seats : parseDefaultModels(getSettings().defaultModels),
         seatThreads: r.seatThreads && typeof r.seatThreads === 'object' ? r.seatThreads : {},
         seatLastSeenCount:
           r.seatLastSeenCount && typeof r.seatLastSeenCount === 'object' ? r.seatLastSeenCount : {},
-        messages: Array.isArray(r.messages) ? r.messages : [],
+        messages: Array.isArray(r.messages)
+          ? r.messages.map((m: any) => ({
+              ...m,
+              round: typeof m.round === 'number' ? m.round : 1,
+            }))
+          : [],
         createdAt: Number(r.createdAt || Date.now()),
         updatedAt: Number(r.updatedAt || Date.now()),
         running: Boolean(ctrl && !ctrl.aborted),
+        autoRunning: Boolean(ctrl && !ctrl.aborted && ctrl.autoRunning),
         activeSeats: ctrl ? Array.from(ctrl.activeSeats) : [],
       };
+      room.decision = computeDecisionState(room);
+      return room;
     };
 
     const listRoomsSorted = (): Room[] => {
       const rooms = loadRooms();
       return Object.values(rooms)
         .map(normalizeRoom)
-        .sort((a, b) => b.updatedAt - a.updatedAt);
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
     };
 
     const getRoom = (roomId: string): Room | null => {
       const rooms = loadRooms();
-      const room = rooms[roomId];
-      return room ? normalizeRoom(room) : null;
+      const raw = rooms[roomId];
+      return raw ? normalizeRoom(raw) : null;
     };
 
     const saveRoom = (room: Room): Room => {
       const rooms = loadRooms();
-      const clean: Room = { ...room, updatedAt: Date.now() };
-      delete clean.running;
-      delete clean.activeSeats;
-      rooms[clean.id] = clean;
-      saveRooms(rooms);
-      const ctrl = activeControllers.get(clean.id);
-      const emitted: Room = {
-        ...clean,
+      const ctrl = activeControllers.get(room.id);
+      const { decision: _omitDecision, ...rest } = room;
+      const toSave: Room = {
+        ...rest,
+        updatedAt: Date.now(),
         running: Boolean(ctrl && !ctrl.aborted),
+        autoRunning: Boolean(ctrl && !ctrl.aborted && ctrl.autoRunning),
         activeSeats: ctrl ? Array.from(ctrl.activeSeats) : [],
       };
-      ctx.emit('room:updated', { room: emitted });
-      return emitted;
+      rooms[toSave.id] = toSave;
+      saveRooms(rooms);
+      const enriched = normalizeRoom(toSave);
+      ctx.emit('room:updated', { room: enriched });
+      return enriched;
     };
 
     const emitRoomProgress = (roomId: string) => {
       const room = getRoom(roomId);
-      if (room) ctx.emit('room:updated', { room });
+      if (room) {
+        ctx.emit('room:updated', { room });
+      }
     };
 
-    const resolveWorkspaceDir = (hintPath?: string): string | null => {
-      if (hintPath && typeof hintPath === 'string') return hintPath;
+    const loadCustomModels = (): CatalogModel[] => {
+      const raw = ctx.storage.get(CUSTOM_MODELS_KEY);
+      if (!Array.isArray(raw)) return [];
+      return raw.filter((m: any) => m && typeof m.modelId === 'string' && m.modelId.trim());
+    };
+
+    const rememberCustomModels = (seats: Seat[]) => {
+      const catalogIds = new Set(MODEL_CATALOG.map((m) => m.modelId));
+      const existing = loadCustomModels();
+      const existingIds = new Set(existing.map((m) => m.modelId));
+      let changed = false;
+      for (const s of seats) {
+        if (!s.modelId || catalogIds.has(s.modelId) || existingIds.has(s.modelId)) continue;
+        existing.unshift({
+          label: s.label || labelFromModelId(s.modelId),
+          provider: providerFromModelId(s.modelId),
+          modelId: s.modelId,
+        });
+        existingIds.add(s.modelId);
+        changed = true;
+      }
+      if (changed) {
+        ctx.storage.set(CUSTOM_MODELS_KEY, existing.slice(0, 30));
+      }
+    };
+
+    const getMergedCatalog = (): CatalogModel[] => {
+      const custom = loadCustomModels();
+      const seen = new Set(MODEL_CATALOG.map((m) => m.modelId));
+      return [...MODEL_CATALOG, ...custom.filter((c) => !seen.has(c.modelId))];
+    };
+
+    const resolveWorkspaceDir = (workspacePath?: string): string | null => {
+      if (workspacePath && typeof workspacePath === 'string') return workspacePath;
       try {
-        const list = ctx.workspace.workspaces?.() ?? ctx.workspace.list?.() ?? [];
+        const list = ctx.workspace?.workspaces?.() || ctx.workspace?.list?.() || [];
         for (const ws of list) {
-          if (Array.isArray(ws.dirs) && ws.dirs.length > 0) {
-            return ws.dirs[0];
-          }
+          if (Array.isArray(ws?.dirs) && ws.dirs[0]) return ws.dirs[0];
         }
       } catch {
         // ignore
@@ -402,21 +940,16 @@ export default {
       return null;
     };
 
-    const readPreferences = async (workspaceDir: string | null): Promise<string> => {
-      if (!workspaceDir) return '';
-      const { preferencesFile } = getSettings();
-      if (!preferencesFile || path.isAbsolute(preferencesFile)) return '';
-      const resolvedRoot = path.resolve(workspaceDir);
-      const target = path.resolve(resolvedRoot, preferencesFile);
-      if (!target.startsWith(resolvedRoot + path.sep) && target !== resolvedRoot) {
-        return '';
-      }
+    const readPreferences = async (cwd: string | null): Promise<{ text: string; found: boolean; file: string }> => {
+      const file = getSettings().preferencesFile;
+      if (!cwd || !file) return { text: '', found: false, file };
       try {
-        const text = await readFile(target, 'utf8');
-        const trimmed = text.trim();
-        return trimmed.length > 6000 ? `${trimmed.slice(0, 6000)}\n...(truncated)` : trimmed;
+        const full = path.resolve(cwd, file);
+        const content = await readFile(full, 'utf8');
+        const trimmed = content.trim().slice(0, 4000);
+        return { text: trimmed, found: Boolean(trimmed), file };
       } catch {
-        return '';
+        return { text: '', found: false, file };
       }
     };
 
@@ -426,19 +959,55 @@ export default {
       return seatAliasForIndex(idx >= 0 ? idx : 0);
     };
 
-    const getSenderLabelForModel = (room: Room, msg: RoomMessage): string => {
-      if (!room.anonymous || !msg.modelId) return msg.sender;
-      if (msg.seatAlias) return msg.seatAlias;
-      const idx = room.seats.findIndex((s) => s.id === msg.seatId || s.modelId === msg.modelId);
-      return idx >= 0 ? seatAliasForIndex(idx) : msg.sender;
+    const getSenderLabelForModel = (room: Room, m: SnapshotMessage): string => {
+      if (!room.anonymous || !m.seatId) return m.sender;
+      if (m.seatAlias) return m.seatAlias;
+      const idx = room.seats.findIndex((s) => s.id === m.seatId);
+      return idx >= 0 ? seatAliasForIndex(idx) : m.sender;
+    };
+
+    const buildModeInstructions = (room: Room): string => {
+      if (room.mode === 'decision') {
+        const optLine =
+          room.options.length > 0
+            ? `Choose exactly one of these options for Position: ${room.options.map((o) => `"${o}"`).join(', ')}.`
+            : `State a concise, canonical 1-5 word choice for Position (e.g. "Option A", "Build in-house", "Defer") so votes can be tallied across seats.`;
+        return [
+          `Format your reply starting with these exact header lines:`,
+          `Position: <your chosen option>`,
+          `Condition: <optional — include only if your vote depends on a specific condition, otherwise omit>`,
+          `Blocker: <optional — include only if there is a hard dealbreaker, otherwise omit>`,
+          ``,
+          optLine,
+          `Follow the headers with your concise reasoning (under 250 words). Challenge weak assumptions directly and avoid filler.`,
+        ].join('\n');
+      }
+
+      if (room.mode === 'stress-test') {
+        const opts = room.options.length > 0 ? room.options : STRESS_TEST_OPTIONS;
+        return [
+          `Format your reply starting with these exact header lines:`,
+          `Position: <one of: ${opts.join(' | ')}>`,
+          `Condition: <optional — required safeguard or change, otherwise omit>`,
+          `Blocker: <optional — fatal flaw or risk that blocks proceeding, otherwise omit>`,
+          ``,
+          `Pressure-test the idea ruthlessly for hidden risks, failure modes, and blind spots in under 250 words.`,
+        ].join('\n');
+      }
+
+      if (room.mode === 'ideas') {
+        return `Generate distinct, non-obvious ideas or build sharper combinations on top of other seats' proposals in under 250 words. Avoid repeating ideas already on the table.`;
+      }
+
+      return `Respond directly to the topic and other seats' points. Challenge weak assumptions, point out blind spots, or propose sharper alternatives in under 250 words.`;
     };
 
     const buildPrompt = (
       room: Room,
       seat: Seat,
-      prefs: string,
+      roundNum: number,
       isDeltaTurn: boolean,
-      messagesToInclude: RoomMessage[]
+      messagesToInclude: SnapshotMessage[]
     ): string => {
       const myName = getDisplayNameForModel(room, seat);
       const others = room.seats
@@ -448,42 +1017,41 @@ export default {
 
       const formatted =
         messagesToInclude.length === 0
-          ? isDeltaTurn
-            ? '(No new messages since your last turn.)'
-            : '(No messages yet. You are opening the discussion.)'
+          ? '(No messages yet. You are opening the discussion independently.)'
           : messagesToInclude
-              .map(
-                (m) =>
-                  `[${getSenderLabelForModel(room, m)}${m.agreed ? ' | AGREE' : ''}]:\n${m.text}`
-              )
+              .map((m) => {
+                const tags: string[] = [];
+                if (m.position) tags.push(`Position: ${m.position}`);
+                if (m.condition) tags.push(`Condition: ${m.condition}`);
+                if (m.blocker) tags.push(`Blocker: ${m.blocker}`);
+                const tagStr = tags.length > 0 ? ` | ${tags.join(' | ')}` : '';
+                return `[${getSenderLabelForModel(room, m)}${tagStr}]:\n${m.text}`;
+              })
               .join('\n\n---\n\n');
+
+      const modeGuide = buildModeInstructions(room);
 
       if (isDeltaTurn) {
         return [
-          `Round ${room.round} of ${room.maxRounds} — speaking as ${myName}`,
+          `Round ${roundNum} of ${room.maxRounds} — speaking as ${myName}`,
           `New messages since your last turn:\n${formatted}`,
-          `Respond directly to the new points above. Challenge weak assumptions or propose sharper alternatives in under 250 words. If you genuinely agree with the emerging consensus and have no substantial objection or addition, begin with [AGREE] followed by a 1-2 sentence summary.`,
+          modeGuide,
         ].join('\n\n');
       }
 
       const sections = [
-        `Council Room discussion`,
+        `Council Room deliberation`,
         `Topic: ${room.topic}`,
-        `Round: ${room.round} of ${room.maxRounds}`,
+        `Mode: ${room.mode} | Round: ${roundNum} of ${room.maxRounds}`,
         `You are speaking as: ${myName}${others ? ` (in the room with: ${others})` : ''}`,
       ];
 
-      if (prefs) {
-        sections.push(`User preferences (${getSettings().preferencesFile}):\n${prefs}`);
+      if (room.sharedContext && room.sharedContext.trim()) {
+        sections.push(`Shared context:\n${room.sharedContext.trim()}`);
       }
 
       sections.push(`Transcript so far:\n${formatted}`);
-      sections.push(
-        `Guidelines:\n` +
-          `1. Respond directly to the topic and the other participants' points. Challenge weak assumptions, point out blind spots, or propose sharper alternatives.\n` +
-          `2. Keep it concise (under 250 words), direct, and free of polite filler or repetition.\n` +
-          `3. If you genuinely agree with the emerging consensus and have no substantial objection or addition, begin your reply with [AGREE] followed by a 1-2 sentence summary.`
-      );
+      sections.push(`Instructions:\n${modeGuide}`);
 
       return sections.join('\n\n');
     };
@@ -493,7 +1061,8 @@ export default {
       seat: Seat,
       prompt: string,
       workspaceId: string | undefined,
-      ctrl: RoomRunController
+      ctrl: RoomRunController,
+      forceNewThread = false
     ): Promise<{ text: string; error?: boolean; cancelled?: boolean }> => {
       if (ctrl.aborted || stopped) {
         return { text: 'Stopped by user.', error: true, cancelled: true };
@@ -518,19 +1087,31 @@ export default {
       }
 
       try {
-        let threadId = room.seatThreads?.[seat.id];
+        let threadId = forceNewThread ? undefined : room.seatThreads?.[seat.id];
         if (!threadId) {
           const speakerName = getDisplayNameForModel(room, seat);
-          const created = await ctx.threads.create({
+          const accessNotice =
+            room.accessMode === 'workspace'
+              ? 'You have read-only workspace access for inspection. Do NOT edit files, write to disk, or run destructive commands.'
+              : 'This is a text-only deliberation room. Do NOT attempt to read/edit files or call external tools; respond solely from the prompt context.';
+
+          const createOpts: any = {
             title: `Council: ${seat.label} — ${room.topic.slice(0, 44)}`,
-            workspaceId: workspaceId || undefined,
             groupKey: `council-room:${room.id}`,
             modelId: seat.modelId,
+            mcpServers: [],
             systemPrompt:
-              `You are ${speakerName}, participating in an open multi-model Council Room discussion. ` +
+              `You are ${speakerName}, participating in a multi-model Council Room deliberation. ` +
               `Think independently, challenge weak ideas or hidden assumptions from other participants, and keep replies concise (under 250 words). ` +
-              `Do not edit files during the discussion.`,
-          });
+              accessNotice,
+          };
+
+          // Stage 1: enforce text-only by omitting workspaceId unless explicitly opted into workspace mode
+          if (room.accessMode === 'workspace' && workspaceId) {
+            createOpts.workspaceId = workspaceId;
+          }
+
+          const created = await ctx.threads.create(createOpts);
           threadId = typeof created === 'string' ? created : created?.id || created?.threadId;
           if (!threadId) {
             return { text: `Failed to create Werk thread for ${seat.modelId}.`, error: true };
@@ -709,12 +1290,29 @@ export default {
       }
     };
 
+    const toSnapshotMessage = (m: RoomMessage): SnapshotMessage => ({
+      id: m.id,
+      sender: m.sender,
+      seatId: m.seatId,
+      seatAlias: m.seatAlias,
+      text: m.text,
+      position: m.position,
+      condition: m.condition,
+      blocker: m.blocker,
+      agreed: m.agreed,
+    });
+
     const createRoom = (input: {
       topic?: string;
       seats?: Array<string | { label?: string; modelId: string }>;
       models?: Array<string | { label?: string; modelId: string }>;
       maxRounds?: number;
       anonymous?: boolean;
+      mode?: OutcomeMode;
+      options?: string[] | string;
+      accessMode?: AccessMode;
+      sharedContext?: string;
+      autoRun?: boolean;
     }): Room => {
       const topic = String(input?.topic || '').trim();
       if (!topic) {
@@ -723,13 +1321,20 @@ export default {
       const settings = getSettings();
       const now = Date.now();
       const seats = normalizeSeats(input?.seats ?? input?.models, settings.defaultModels);
+      const mode = normalizeMode(input?.mode);
       const room: Room = {
         id: makeId('room'),
         topic,
         status: 'open',
         round: 0,
         maxRounds: clampRounds(input?.maxRounds, settings.maxRounds),
+        mode,
+        options: normalizeOptions(input?.options, mode),
+        accessMode: normalizeAccessMode(input?.accessMode),
+        sharedContext: typeof input?.sharedContext === 'string' ? input.sharedContext.trim().slice(0, 6000) : '',
+        autoRun: input?.autoRun !== false,
         anonymous: Boolean(input?.anonymous),
+        stabilityResetAtRound: 0,
         seats,
         seatThreads: {},
         seatLastSeenCount: {},
@@ -737,6 +1342,7 @@ export default {
         createdAt: now,
         updatedAt: now,
       };
+      rememberCustomModels(seats);
       return saveRoom(room);
     };
 
@@ -754,9 +1360,11 @@ export default {
         sender: String(input?.sender || 'You').trim() || 'You',
         text,
         at: Date.now(),
-        agreed: /^\s*\[AGREE\]/i.test(text),
+        round: room.round,
       };
       room.messages = [...room.messages, msg];
+      // Stage 2 safeguard: reset stability baseline after any user intervention
+      room.stabilityResetAtRound = room.round;
       const saved = saveRoom(room);
       return { room: saved, message: msg };
     };
@@ -776,6 +1384,16 @@ export default {
     };
 
     const deleteRoom = (roomId: string): boolean => {
+      const ctrl = activeControllers.get(roomId);
+      if (ctrl) {
+        ctrl.aborted = true;
+        for (const fn of Array.from(ctrl.cancelers)) {
+          try {
+            fn();
+          } catch {}
+        }
+        activeControllers.delete(roomId);
+      }
       const rooms = loadRooms();
       if (!rooms[roomId]) return false;
       delete rooms[roomId];
@@ -784,10 +1402,155 @@ export default {
       return true;
     };
 
+    const executeOneRound = async (
+      roomId: string,
+      workspaceId: string | undefined,
+      ctrl: RoomRunController
+    ): Promise<{ room: Room; addedMessages: RoomMessage[]; successCount: number; shouldStopAuto: boolean }> => {
+      const current = getRoom(roomId);
+      if (!current) throw new Error(`Room not found: ${roomId}`);
+      if (current.status !== 'open') {
+        throw new Error('Room is closed. Reopen it before running another round.');
+      }
+
+      const addedMessages: RoomMessage[] = [];
+      let successCount = 0;
+
+      current.round += 1;
+      const roundNum = current.round;
+      saveRoom(current);
+
+      const runOneSeat = async (seat: Seat, snapshotMessages?: RoomMessage[]) => {
+        if (stopped || ctrl.aborted) return;
+        const latest = getRoom(roomId);
+        if (!latest || latest.status !== 'open') return;
+
+        const seatIndex = latest.seats.findIndex((s) => s.id === seat.id);
+        const seatAlias = latest.anonymous ? seatAliasForIndex(seatIndex >= 0 ? seatIndex : 0) : undefined;
+        const allMsgs = snapshotMessages ?? latest.messages;
+        const hasExistingThread = Boolean(latest.seatThreads?.[seat.id]);
+        const lastSeen = latest.seatLastSeenCount?.[seat.id];
+        const isDeltaTurn = hasExistingThread && typeof lastSeen === 'number' && lastSeen <= allMsgs.length;
+
+        const validMsgs = allMsgs.filter((m) => !m.error);
+        const msgsForPrompt = (
+          isDeltaTurn ? allMsgs.slice(lastSeen).filter((m) => !m.error && m.seatId !== seat.id) : validMsgs
+        ).map(toSnapshotMessage);
+
+        const inputSnapshot: TurnSnapshot = {
+          round: roundNum,
+          isDeltaTurn,
+          messages: msgsForPrompt,
+        };
+
+        ctrl.activeSeats.add(seat.id);
+        emitRoomProgress(roomId);
+
+        const prompt = buildPrompt(latest, seat, roundNum, isDeltaTurn, msgsForPrompt);
+        const reply = await callWerkSeat(latest, seat, prompt, workspaceId, ctrl);
+
+        ctrl.activeSeats.delete(seat.id);
+        if (reply.cancelled || ctrl.aborted) {
+          emitRoomProgress(roomId);
+          return;
+        }
+
+        const parsed = reply.error ? {} : parseStructuredReply(reply.text, latest.mode, latest.options);
+        if (!reply.error) {
+          successCount += 1;
+        }
+
+        const msg: RoomMessage = {
+          id: makeId('msg'),
+          sender: seat.label,
+          seatId: seat.id,
+          seatAlias,
+          modelId: seat.modelId,
+          text: reply.text,
+          at: Date.now(),
+          round: roundNum,
+          position: parsed.position,
+          condition: parsed.condition,
+          blocker: parsed.blocker,
+          error: reply.error || false,
+          inputSnapshot: reply.error ? inputSnapshot : undefined,
+        };
+
+        const refreshed = getRoom(roomId);
+        if (!refreshed) return;
+        refreshed.messages = [...refreshed.messages, msg];
+        if (!reply.error) {
+          refreshed.seatLastSeenCount = {
+            ...(refreshed.seatLastSeenCount || {}),
+            [seat.id]: refreshed.messages.length,
+          };
+        }
+        saveRoom(refreshed);
+        addedMessages.push(msg);
+      };
+
+      if (roundNum === 1 && current.seats.length > 1) {
+        // Parallelize Round 1 so every model forms an independent position without anchoring
+        const openingSnapshot = [...current.messages];
+        for (const s of current.seats) ctrl.activeSeats.add(s.id);
+        emitRoomProgress(roomId);
+        await Promise.allSettled(current.seats.map((seat) => runOneSeat(seat, openingSnapshot)));
+      } else {
+        // Rotate speaking order on Round 2+ so the same model doesn't always speak first
+        const offset = current.seats.length > 0 ? (roundNum - 1) % current.seats.length : 0;
+        const orderedSeats = [...current.seats.slice(offset), ...current.seats.slice(0, offset)];
+        for (const seat of orderedSeats) {
+          if (stopped || ctrl.aborted) break;
+          await runOneSeat(seat);
+        }
+      }
+
+      const finalRoom = getRoom(roomId);
+      if (!finalRoom) {
+        throw new Error('Room was deleted while round was running.');
+      }
+
+      const decision = finalRoom.decision || computeDecisionState(finalRoom);
+      const reachedTerminalOutcome =
+        decision.outcomeState === 'unanimous' ||
+        decision.outcomeState === 'unresolved_conditions' ||
+        decision.outcomeState === 'stable_disagreement';
+      const shouldStopAuto = ctrl.aborted || reachedTerminalOutcome || successCount === 0 || finalRoom.round >= finalRoom.maxRounds;
+
+      if (!ctrl.aborted && (reachedTerminalOutcome || finalRoom.round >= finalRoom.maxRounds)) {
+        finalRoom.status = 'closed';
+      }
+
+      const saved = saveRoom(finalRoom);
+
+      try {
+        ctx.triggers.emit('round_complete', {
+          summary: `Council Room "${saved.topic}" finished round ${saved.round}/${saved.maxRounds} (${saved.decision?.outcomeLabel || saved.status}).`,
+          details: [
+            { label: 'Room', value: saved.id },
+            { label: 'Topic', value: saved.topic },
+            { label: 'Mode', value: saved.mode },
+            { label: 'Models', value: saved.seats.map((s) => s.label).join(', ') },
+            { label: 'Round', value: `${saved.round}/${saved.maxRounds}` },
+            { label: 'Outcome', value: saved.decision?.outcomeLabel || saved.status },
+          ],
+          fields: {
+            roomId: saved.id,
+            status: saved.status,
+            consensus: saved.decision?.outcomeState === 'unanimous' ? 'yes' : 'no',
+          },
+        });
+      } catch (err) {
+        ctx.log.warn('Failed to emit round_complete trigger', err);
+      }
+
+      return { room: saved, addedMessages, successCount, shouldStopAuto };
+    };
+
     const runRoundInternal = async (
       roomId: string,
-      workspacePath?: string,
-      workspaceId?: string
+      workspaceId?: string,
+      autoLoop = false
     ): Promise<{ room: Room; consensus: boolean; addedMessages: RoomMessage[] }> => {
       const initial = getRoom(roomId);
       if (!initial) throw new Error(`Room not found: ${roomId}`);
@@ -800,142 +1563,118 @@ export default {
 
       const ctrl: RoomRunController = {
         aborted: false,
+        autoRunning: autoLoop,
         activeSeats: new Set<string>(),
         cancelers: new Set<() => void>(),
       };
       activeControllers.set(roomId, ctrl);
-      const addedMessages: RoomMessage[] = [];
-      let consensus = false;
+      const allAdded: RoomMessage[] = [];
+      let lastRoom = initial;
 
       try {
-        const cwd = resolveWorkspaceDir(workspacePath);
-        const prefs = await readPreferences(cwd);
-
-        const current = getRoom(roomId)!;
-        current.round += 1;
-        saveRoom(current);
-
-        let agreedCount = 0;
-        let activeCount = 0;
-
-        const runOneSeat = async (seat: Seat, snapshotMessages?: RoomMessage[]) => {
-          if (stopped || ctrl.aborted) return;
-          const latest = getRoom(roomId);
-          if (!latest || latest.status !== 'open') return;
-
-          const seatIndex = latest.seats.findIndex((s) => s.id === seat.id);
-          const seatAlias = latest.anonymous ? seatAliasForIndex(seatIndex >= 0 ? seatIndex : 0) : undefined;
-          const allMsgs = snapshotMessages ?? latest.messages;
-          const hasExistingThread = Boolean(latest.seatThreads?.[seat.id]);
-          const lastSeen = latest.seatLastSeenCount?.[seat.id];
-          const isDeltaTurn = hasExistingThread && typeof lastSeen === 'number' && lastSeen <= allMsgs.length;
-          // Exclude operational errors (timeouts/failures) from model prompts
-          const validMsgs = allMsgs.filter((m) => !m.error);
-          const msgsForPrompt = isDeltaTurn
-            ? allMsgs.slice(lastSeen).filter((m) => !m.error && m.seatId !== seat.id)
-            : validMsgs;
-
-          ctrl.activeSeats.add(seat.id);
-          emitRoomProgress(roomId);
-
-          const prompt = buildPrompt(latest, seat, prefs, isDeltaTurn, msgsForPrompt);
-          const reply = await callWerkSeat(latest, seat, prompt, workspaceId, ctrl);
-
-          ctrl.activeSeats.delete(seat.id);
-          if (reply.cancelled || ctrl.aborted) {
-            emitRoomProgress(roomId);
-            return;
+        do {
+          const res = await executeOneRound(roomId, workspaceId, ctrl);
+          lastRoom = res.room;
+          allAdded.push(...res.addedMessages);
+          if (!autoLoop || res.shouldStopAuto || stopped || ctrl.aborted) {
+            break;
           }
+        } while (lastRoom.status === 'open' && lastRoom.round < lastRoom.maxRounds);
 
-          const agreed = !reply.error && /^\s*\[AGREE\]/i.test(reply.text);
-          if (!reply.error) {
-            activeCount += 1;
-            if (agreed) agreedCount += 1;
-          }
+        return {
+          room: lastRoom,
+          consensus: lastRoom.decision?.outcomeState === 'unanimous',
+          addedMessages: allAdded,
+        };
+      } finally {
+        if (activeControllers.has(roomId)) {
+          activeControllers.delete(roomId);
+          const r = getRoom(roomId);
+          if (r) saveRoom(r);
+        }
+      }
+    };
 
-          const msg: RoomMessage = {
-            id: makeId('msg'),
-            sender: seat.label,
-            seatId: seat.id,
-            seatAlias,
-            modelId: seat.modelId,
-            text: reply.text,
-            at: Date.now(),
-            agreed,
-            error: reply.error || false,
-          };
+    const retrySeatInternal = async (
+      roomId: string,
+      messageId: string,
+      workspaceId?: string
+    ): Promise<{ room: Room; message: RoomMessage }> => {
+      const room = getRoom(roomId);
+      if (!room) throw new Error(`Room not found: ${roomId}`);
+      if (activeControllers.has(roomId)) {
+        throw new Error('A round or retry is already running for this room.');
+      }
+      const msgIdx = room.messages.findIndex((m) => m.id === messageId);
+      if (msgIdx < 0) throw new Error(`Message not found: ${messageId}`);
+      const failedMsg = room.messages[msgIdx];
+      if (!failedMsg.error || !failedMsg.seatId) {
+        throw new Error('Only errored seat messages can be retried.');
+      }
+      const seat = room.seats.find((s) => s.id === failedMsg.seatId);
+      if (!seat) throw new Error('Seat no longer exists in this room.');
 
-          const refreshed = getRoom(roomId);
-          if (!refreshed) return;
-          refreshed.messages = [...refreshed.messages, msg];
-          if (!reply.error) {
-            refreshed.seatLastSeenCount = {
-              ...(refreshed.seatLastSeenCount || {}),
-              [seat.id]: refreshed.messages.length,
-            };
-          }
-          saveRoom(refreshed);
-          addedMessages.push(msg);
+      const snapshot: TurnSnapshot = failedMsg.inputSnapshot || {
+        round: failedMsg.round || 1,
+        isDeltaTurn: false,
+        messages: room.messages
+          .slice(0, msgIdx)
+          .filter((m) => !m.error && m.round < (failedMsg.round || 1))
+          .map(toSnapshotMessage),
+      };
+
+      const ctrl: RoomRunController = {
+        aborted: false,
+        autoRunning: false,
+        activeSeats: new Set<string>([seat.id]),
+        cancelers: new Set<() => void>(),
+      };
+      activeControllers.set(roomId, ctrl);
+      emitRoomProgress(roomId);
+
+      try {
+        const prompt = buildPrompt(room, seat, snapshot.round, snapshot.isDeltaTurn, snapshot.messages);
+        // If Round 1 failed before a working turn, start fresh thread so no stale state lingers
+        const forceNewThread = snapshot.round === 1 && !snapshot.isDeltaTurn;
+        const reply = await callWerkSeat(room, seat, prompt, workspaceId, ctrl, forceNewThread);
+
+        const refreshed = getRoom(roomId);
+        if (!refreshed) throw new Error('Room was deleted during retry.');
+
+        if (reply.cancelled || ctrl.aborted) {
+          return { room: refreshed, message: failedMsg };
+        }
+
+        const parsed = reply.error ? {} : parseStructuredReply(reply.text, refreshed.mode, refreshed.options);
+        const updatedMsg: RoomMessage = {
+          ...failedMsg,
+          text: reply.text,
+          at: Date.now(),
+          position: parsed.position,
+          condition: parsed.condition,
+          blocker: parsed.blocker,
+          error: reply.error || false,
+          inputSnapshot: reply.error ? snapshot : undefined,
         };
 
-        if (current.round === 1 && current.seats.length > 1) {
-          // Parallelize Round 1 so every model forms an independent position without anchoring
-          const openingSnapshot = [...current.messages];
-          for (const s of current.seats) ctrl.activeSeats.add(s.id);
-          emitRoomProgress(roomId);
-          await Promise.allSettled(current.seats.map((seat) => runOneSeat(seat, openingSnapshot)));
-        } else {
-          // Rotate speaking order on Round 2+ so the same model doesn't always speak first
-          const offset = current.seats.length > 0 ? (current.round - 1) % current.seats.length : 0;
-          const orderedSeats = [
-            ...current.seats.slice(offset),
-            ...current.seats.slice(0, offset),
+        const idxNow = refreshed.messages.findIndex((m) => m.id === messageId);
+        if (idxNow >= 0) {
+          refreshed.messages = [
+            ...refreshed.messages.slice(0, idxNow),
+            updatedMsg,
+            ...refreshed.messages.slice(idxNow + 1),
           ];
-          for (const seat of orderedSeats) {
-            if (stopped || ctrl.aborted) break;
-            await runOneSeat(seat);
-          }
+        }
+        if (!reply.error) {
+          refreshed.seatLastSeenCount = {
+            ...(refreshed.seatLastSeenCount || {}),
+            [seat.id]: Math.max(refreshed.seatLastSeenCount?.[seat.id] || 0, idxNow + 1),
+          };
         }
 
-        const finalRoom = getRoom(roomId);
-        if (finalRoom) {
-          // Require every seat to succeed AND agree — never mistake failures for consensus
-          consensus =
-            !ctrl.aborted &&
-            finalRoom.seats.length > 0 &&
-            activeCount === finalRoom.seats.length &&
-            agreedCount === finalRoom.seats.length;
-          if (!ctrl.aborted && (consensus || finalRoom.round >= finalRoom.maxRounds)) {
-            finalRoom.status = 'closed';
-          }
-          activeControllers.delete(roomId);
-          const saved = saveRoom(finalRoom);
-
-          try {
-            ctx.triggers.emit('round_complete', {
-              summary: `Council Room "${saved.topic}" finished round ${saved.round}/${saved.maxRounds}${consensus ? ' (consensus reached)' : ''}.`,
-              details: [
-                { label: 'Room', value: saved.id },
-                { label: 'Topic', value: saved.topic },
-                { label: 'Models', value: saved.seats.map((s) => s.label).join(', ') },
-                { label: 'Round', value: `${saved.round}/${saved.maxRounds}` },
-                { label: 'Status', value: saved.status },
-                { label: 'Consensus', value: consensus ? 'Yes' : 'No' },
-              ],
-              fields: {
-                roomId: saved.id,
-                status: saved.status,
-                consensus: consensus ? 'yes' : 'no',
-              },
-            });
-          } catch (err) {
-            ctx.log.warn('Failed to emit round_complete trigger', err);
-          }
-
-          return { room: saved, consensus, addedMessages };
-        }
-
-        throw new Error('Room was deleted while round was running.');
+        activeControllers.delete(roomId);
+        const saved = saveRoom(refreshed);
+        return { room: saved, message: updatedMsg };
       } finally {
         if (activeControllers.has(roomId)) {
           activeControllers.delete(roomId);
@@ -946,26 +1685,31 @@ export default {
     };
 
     const buildDraftPrompt = (room: Room): string => {
+      const decision = room.decision || computeDecisionState(room);
       const validMessages = room.messages.filter((m) => !m.error);
       const transcript =
         validMessages.length === 0
           ? '(No messages recorded yet.)'
           : validMessages
-              .map((m) => `### ${m.sender}${m.agreed ? ' [AGREE]' : ''}\n${m.text}`)
+              .map((m) => {
+                const meta: string[] = [`R${m.round || 1}`];
+                if (m.position) meta.push(`Position: ${m.position}`);
+                if (m.condition) meta.push(`Condition: ${m.condition}`);
+                if (m.blocker) meta.push(`Blocker: ${m.blocker}`);
+                return `### ${m.sender} (${meta.join(' | ')})\n${m.text}`;
+              })
               .join('\n\n');
 
       return [
-        `Synthesize an actionable decision brief from the following Council Room discussion.`,
+        `Synthesize an actionable decision brief from the following Council Room deliberation.`,
         ``,
-        `**Topic:** ${room.topic}`,
-        `**Models:** ${room.seats.map((s) => `${s.label} (${s.modelId})`).join(', ')}`,
-        `**Rounds:** ${room.round}/${room.maxRounds} (${room.status})`,
+        decision.markdown,
         ``,
-        `## Transcript`,
+        `## Full Transcript`,
         transcript,
         ``,
-        `## Decision Brief`,
-        `1. **Recommended direction** (with confidence level)`,
+        `## Narrative Decision Brief`,
+        `1. **Recommended direction** (with confidence level and any unresolved conditions)`,
         `2. **Key trade-offs & dissenting views** (preserve unresolved disagreements instead of smoothing them over)`,
         `3. **Concrete next steps** ready to execute`,
       ].join('\n');
@@ -1001,10 +1745,10 @@ export default {
     const unregBotPrompt = ctx.extendBotPrompt(() =>
       [
         'You have access to the Council Room mod tools (`mod:council-room`):',
-        '- `room_start` (topic, models?, maxRounds?): open a multi-model sparring room with any Werk model IDs (e.g. Gemini Neon, Claude, GPT, Grok, DeepSeek).',
+        '- `room_start` (topic, models?, maxRounds?, mode?, options?, accessMode?, sharedContext?): open a multi-model deliberation room.',
         '- `room_post` (roomId, message, sender?): post steering context or follow-up questions into an active room.',
-        '- `room_round` (roomId): run one round where each seated model responds and challenges the others.',
-        '- `room_read` (roomId?): read the full transcript and status of a room (or list rooms).',
+        '- `room_round` (roomId): run one round where each seated model responds and states its position.',
+        '- `room_read` (roomId?): read the transcript, structured decision summary, and status of a room.',
         '- `room_close` (roomId): close a room once enough signal has been gathered.',
         'Use these tools whenever the user wants multiple models to pressure-test an idea, product decision, or design.',
       ].join('\n')
@@ -1014,7 +1758,7 @@ export default {
     // --- Agent Tools (mod:council-room) ---
     ctx.tools.register({
       name: 'room_start',
-      description: 'Start a new Council Room multi-model discussion with flexible Werk model seats.',
+      description: 'Start a new Council Room multi-model deliberation with flexible Werk model seats.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1022,13 +1766,25 @@ export default {
           models: {
             type: 'array',
             items: { type: 'string' },
-            description:
-              'Optional list of 1-6 Werk model IDs (e.g. ["openrouter/google/gemini-4-neon", "claude-subscription/claude-sonnet-5-6", "openrouter/x-ai/grok-4.7"]). Uses default seats if omitted.',
+            description: 'Optional list of 1-6 Werk model IDs. Uses default seats if omitted.',
           },
-          maxRounds: {
-            type: 'number',
-            description: 'Maximum number of sparring rounds (1-10).',
+          maxRounds: { type: 'number', description: 'Maximum number of rounds (1-10).' },
+          mode: {
+            type: 'string',
+            enum: ['decision', 'stress-test', 'ideas', 'open'],
+            description: 'Outcome mode (default: decision).',
           },
+          options: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional enumerated option labels for decision mode.',
+          },
+          accessMode: {
+            type: 'string',
+            enum: ['text-only', 'workspace'],
+            description: 'Seat access level (default: text-only).',
+          },
+          sharedContext: { type: 'string', description: 'Optional shared context included in prompts.' },
         },
         required: ['topic'],
       },
@@ -1062,7 +1818,7 @@ export default {
 
     ctx.tools.register({
       name: 'room_round',
-      description: 'Run one sparring round across all seated models in a Council Room.',
+      description: 'Run one deliberation round across every seated model in a Council Room.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1071,54 +1827,58 @@ export default {
         required: ['roomId'],
       },
       run: async (args: any) => {
-        const result = await runRoundInternal(args?.roomId);
+        const res = await runRoundInternal(args?.roomId, undefined, false);
         return {
           ok: true,
-          roomId: result.room.id,
-          round: result.room.round,
-          maxRounds: result.room.maxRounds,
-          status: result.room.status,
-          consensus: result.consensus,
-          addedMessages: result.addedMessages,
+          roomId: res.room.id,
+          round: res.room.round,
+          maxRounds: res.room.maxRounds,
+          status: res.room.status,
+          consensus: res.consensus,
+          decision: res.room.decision,
+          addedMessages: res.addedMessages,
         };
       },
     });
 
     ctx.tools.register({
       name: 'room_read',
-      description: 'Read the full transcript and status of a Council Room (or list all rooms if roomId is omitted).',
+      description: 'Read a Council Room transcript and decision summary, or list all rooms when roomId is omitted.',
       readOnly: true,
       inputSchema: {
         type: 'object',
         properties: {
-          roomId: { type: 'string', description: 'Optional Council Room ID.' },
+          roomId: { type: 'string', description: 'Optional room ID. Omit to list all rooms.' },
         },
       },
       run: async (args: any) => {
-        if (!args?.roomId) {
-          return {
-            ok: true,
-            rooms: listRoomsSorted().map((r) => ({
-              id: r.id,
-              topic: r.topic,
-              status: r.status,
-              round: r.round,
-              maxRounds: r.maxRounds,
-              seats: r.seats.map((s) => s.label),
-              messageCount: r.messages.length,
-              updatedAt: r.updatedAt,
-            })),
-          };
+        if (args?.roomId) {
+          const room = getRoom(args.roomId);
+          if (!room) return { ok: false, error: `Room not found: ${args.roomId}` };
+          return { ok: true, room };
         }
-        const room = getRoom(args.roomId);
-        if (!room) return { ok: false, error: `Room not found: ${args.roomId}` };
-        return { ok: true, room };
+        return {
+          ok: true,
+          rooms: listRoomsSorted().map((r) => ({
+            id: r.id,
+            topic: r.topic,
+            mode: r.mode,
+            accessMode: r.accessMode,
+            status: r.status,
+            round: r.round,
+            maxRounds: r.maxRounds,
+            outcome: r.decision?.outcomeLabel,
+            seats: r.seats.map((s) => `${s.label} (${s.modelId})`),
+            messageCount: r.messages.length,
+            updatedAt: r.updatedAt,
+          })),
+        };
       },
     });
 
     ctx.tools.register({
       name: 'room_close',
-      description: 'Close an open Council Room.',
+      description: 'Close a Council Room.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1132,86 +1892,95 @@ export default {
       },
     });
 
-    // --- RPC Handlers ---
-    const getMergedCatalog = (): CatalogModel[] => {
-      const raw = ctx.storage.get(CUSTOM_MODELS_KEY);
-      const custom: CatalogModel[] = Array.isArray(raw) ? raw : [];
-      const seen = new Set(MODEL_CATALOG.map((m) => m.modelId));
-      const extras = custom.filter((m) => m && m.modelId && !seen.has(m.modelId));
-      return [...MODEL_CATALOG, ...extras];
-    };
-
-    const rememberCustomSeats = (seats: Seat[]) => {
-      const known = new Set(MODEL_CATALOG.map((m) => m.modelId));
-      const raw = ctx.storage.get(CUSTOM_MODELS_KEY);
-      const existing: CatalogModel[] = Array.isArray(raw) ? raw : [];
-      const existingIds = new Set(existing.map((m) => m.modelId));
-      let changed = false;
-      for (const s of seats) {
-        if (!s.modelId || known.has(s.modelId) || existingIds.has(s.modelId)) continue;
-        existing.push({
-          label: s.label || labelFromModelId(s.modelId),
-          provider: providerFromModelId(s.modelId),
-          modelId: s.modelId,
-        });
-        existingIds.add(s.modelId);
-        changed = true;
-      }
-      if (changed) {
-        ctx.storage.set(CUSTOM_MODELS_KEY, existing.slice(-50));
-      }
-    };
-
+    // --- UI RPC Handlers ---
     ctx.rpc.handle('getState', async () => {
       const settings = getSettings();
-      const catalog = getMergedCatalog();
       return {
         rooms: listRoomsSorted(),
         settings,
-        catalog,
-        presets: catalog,
         defaultSeats: parseDefaultModels(settings.defaultModels),
+        presets: getMergedCatalog(),
         werkReady: typeof ctx.threads?.create === 'function',
+        maxSeats: MAX_SEATS,
+      };
+    });
+
+    ctx.rpc.handle('previewContext', async (payload: any) => {
+      const cwd = resolveWorkspaceDir(payload?.workspacePath);
+      const prefs = await readPreferences(cwd);
+      return {
+        workspacePath: cwd || '',
+        preferencesFile: prefs.file,
+        preferencesFound: prefs.found,
+        preferencesText: prefs.text,
       };
     });
 
     ctx.rpc.handle('createRoom', async (payload: any) => {
       const room = createRoom(payload || {});
-      rememberCustomSeats(room.seats);
-      return { ok: true, room, catalog: getMergedCatalog() };
+      if (payload?.autoRun && payload?.startNow) {
+        // Kick off auto-run in background so createRoom returns immediately
+        runRoundInternal(room.id, payload?.workspaceId, true).catch((err) => {
+          ctx.log.warn(`Auto-run failed for room ${room.id}:`, err);
+        });
+      }
+      return { room: getRoom(room.id) || room };
     });
 
     ctx.rpc.handle('postMessage', async (payload: any) => {
-      const res = postMessage({
+      return postMessage({
         roomId: payload?.roomId,
         message: payload?.message,
         sender: payload?.sender || 'You',
       });
-      return { ok: true, room: res.room, message: res.message };
     });
 
     ctx.rpc.handle('runRound', async (payload: any) => {
       const roomId = payload?.roomId;
+      if (!roomId) throw new Error('roomId is required.');
+      if (payload?.wait) {
+        return await runRoundInternal(roomId, payload?.workspaceId, false);
+      }
       const room = getRoom(roomId);
       if (!room) throw new Error(`Room not found: ${roomId}`);
-      if (room.status !== 'open') {
-        throw new Error('Room is closed. Reopen it before running another round.');
-      }
-      if (activeControllers.has(roomId)) {
-        return { ok: true, started: false, alreadyRunning: true, room };
-      }
+      if (room.status !== 'open') throw new Error('Room is closed. Reopen it before running another round.');
+      if (activeControllers.has(roomId)) throw new Error('A round is already running for this room.');
 
-      if (payload?.wait) {
-        const res = await runRoundInternal(roomId, payload?.workspacePath, payload?.workspaceId);
-        return { ok: true, started: true, ...res };
-      }
-
-      void runRoundInternal(roomId, payload?.workspacePath, payload?.workspaceId).catch((err) => {
-        ctx.log.error('Council round failed', err);
-        ctx.emit('room:error', { roomId, error: err?.message || String(err) });
+      runRoundInternal(roomId, payload?.workspaceId, false).catch((err) => {
+        ctx.log.warn(`Run round failed for room ${roomId}:`, err);
       });
+      return { ok: true, started: true, roomId };
+    });
 
-      return { ok: true, started: true, room: { ...room, running: true } };
+    ctx.rpc.handle('runAuto', async (payload: any) => {
+      const roomId = payload?.roomId;
+      if (!roomId) throw new Error('roomId is required.');
+      const room = getRoom(roomId);
+      if (!room) throw new Error(`Room not found: ${roomId}`);
+      if (room.status !== 'open') throw new Error('Room is closed. Reopen it before running.');
+      if (activeControllers.has(roomId)) throw new Error('A round is already running for this room.');
+
+      runRoundInternal(roomId, payload?.workspaceId, true).catch((err) => {
+        ctx.log.warn(`Auto-run failed for room ${roomId}:`, err);
+      });
+      return { ok: true, started: true, roomId };
+    });
+
+    ctx.rpc.handle('retrySeat', async (payload: any) => {
+      const roomId = payload?.roomId;
+      const messageId = payload?.messageId;
+      if (!roomId || !messageId) throw new Error('roomId and messageId are required.');
+      if (payload?.wait) {
+        return await retrySeatInternal(roomId, messageId, payload?.workspaceId);
+      }
+      const room = getRoom(roomId);
+      if (!room) throw new Error(`Room not found: ${roomId}`);
+      if (activeControllers.has(roomId)) throw new Error('A round or retry is already running for this room.');
+
+      retrySeatInternal(roomId, messageId, payload?.workspaceId).catch((err) => {
+        ctx.log.warn(`Retry seat failed for room ${roomId}:`, err);
+      });
+      return { ok: true, started: true, roomId, messageId };
     });
 
     ctx.rpc.handle('stopRoom', async (payload: any) => {
@@ -1219,29 +1988,29 @@ export default {
       const ctrl = activeControllers.get(roomId);
       if (ctrl) {
         ctrl.aborted = true;
+        ctrl.autoRunning = false;
         for (const fn of Array.from(ctrl.cancelers)) {
-          try { fn(); } catch {}
+          try {
+            fn();
+          } catch {
+            // ignore
+          }
         }
-        activeControllers.delete(roomId);
+        emitRoomProgress(roomId);
       }
-      const room = getRoom(roomId);
-      if (room) ctx.emit('room:updated', { room });
-      return { ok: true, stopped: Boolean(ctrl), room };
+      return { ok: true, stopped: Boolean(ctrl) };
     });
 
     ctx.rpc.handle('closeRoom', async (payload: any) => {
-      const room = closeRoom(payload?.roomId);
-      return { ok: true, room };
+      return { room: closeRoom(payload?.roomId) };
     });
 
     ctx.rpc.handle('reopenRoom', async (payload: any) => {
-      const room = reopenRoom(payload?.roomId);
-      return { ok: true, room };
+      return { room: reopenRoom(payload?.roomId) };
     });
 
     ctx.rpc.handle('deleteRoom', async (payload: any) => {
-      const deleted = deleteRoom(payload?.roomId);
-      return { ok: deleted };
+      return { ok: deleteRoom(payload?.roomId) };
     });
 
     ctx.rpc.handle('draftPlan', async (payload: any) => {
@@ -1255,7 +2024,14 @@ export default {
       return { ok: true };
     });
 
-    // --- UI Panel & Command ---
+    ctx.rpc.handle('openRailPage', async () => {
+      if (typeof ctx.ui?.openRailPage === 'function') {
+        ctx.ui.openRailPage('council-workspace');
+      }
+      return { ok: true };
+    });
+
+    // --- UI Panel, Rail Page & Commands ---
     ctx.ui.registerPanel({
       id: 'council',
       title: 'Council',
@@ -1264,10 +2040,26 @@ export default {
       htmlFile: 'panel.html',
     });
 
+    ctx.ui.registerRailPage({
+      id: 'council-workspace',
+      title: 'Council Room',
+      icon: 'messages-square',
+      htmlFile: 'panel.html',
+    });
+
     ctx.ui.registerCommand({
-      id: 'open-council',
+      id: 'open-council-workspace',
       title: 'Open Council Room',
       icon: 'messages-square',
+      run: async () => {
+        ctx.ui.openRailPage('council-workspace');
+      },
+    });
+
+    ctx.ui.registerCommand({
+      id: 'open-council',
+      title: 'Open Council Sidebar',
+      icon: 'panel-right',
       run: async () => {
         ctx.ui.openPanel('council');
       },
@@ -1280,8 +2072,11 @@ export default {
     stopped = true;
     for (const ctrl of activeControllers.values()) {
       ctrl.aborted = true;
+      ctrl.autoRunning = false;
       for (const fn of Array.from(ctrl.cancelers)) {
-        try { fn(); } catch {}
+        try {
+          fn();
+        } catch {}
       }
     }
     activeControllers.clear();

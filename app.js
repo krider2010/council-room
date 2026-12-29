@@ -1,50 +1,92 @@
-(() => {
-  const api = window.n8nWerkMod;
-  const MAX_SEATS = 6;
+(function () {
+  const mod = window.n8nWerkMod || window.n8nLoopMod;
+  const ctx = (mod && mod.context) || {};
 
   const state = {
     rooms: [],
     selectedRoomId: null,
-    settings: { maxRounds: 3 },
-    catalog: [],
-    draftSeats: [],
+    settings: { maxRounds: 3, preferencesFile: 'COUNCIL-PREFERENCES.md' },
+    defaultSeats: [],
+    presets: [],
+    maxSeats: 6,
     showNewForm: false,
-    dropdownOpen: false,
-    activeIndex: 0,
+    roomFilter: '',
+    // New Room form state
+    draftMode: 'decision',
+    draftAccess: 'text-only',
+    draftSeats: [],
+    ddActiveIdx: -1,
+    ddItems: [],
+    contextLoaded: false,
+    // Transcript UI state
+    collapsedRounds: new Set(),
+    lastRenderedRoomId: null,
+    lastMessageCount: 0,
+    unseenReplies: false,
   };
 
   const els = {
+    roomSidebar: document.getElementById('roomSidebar'),
+    sidebarNewBtn: document.getElementById('sidebarNewBtn'),
+    roomFilterInput: document.getElementById('roomFilterInput'),
+    roomList: document.getElementById('roomList'),
     roomSelect: document.getElementById('roomSelect'),
     toggleNewBtn: document.getElementById('toggleNewBtn'),
+    expandRailBtn: document.getElementById('expandRailBtn'),
+    errorBanner: document.getElementById('errorBanner'),
     newRoomCard: document.getElementById('newRoomCard'),
+    closeNewBtn: document.getElementById('closeNewBtn'),
     newRoomForm: document.getElementById('newRoomForm'),
     topicInput: document.getElementById('topicInput'),
+    modeSelector: document.getElementById('modeSelector'),
+    optionsField: document.getElementById('optionsField'),
+    optionsInput: document.getElementById('optionsInput'),
     seatCount: document.getElementById('seatCount'),
     seatList: document.getElementById('seatList'),
-    modelCombobox: document.getElementById('modelCombobox'),
     modelSearchInput: document.getElementById('modelSearchInput'),
     modelDropdown: document.getElementById('modelDropdown'),
+    accessSelector: document.getElementById('accessSelector'),
+    accessDisclosure: document.getElementById('accessDisclosure'),
+    providerBadges: document.getElementById('providerBadges'),
+    contextPreviewInput: document.getElementById('contextPreviewInput'),
+    contextMeta: document.getElementById('contextMeta'),
+    autoRunInput: document.getElementById('autoRunInput'),
     anonymousInput: document.getElementById('anonymousInput'),
     maxRoundsInput: document.getElementById('maxRoundsInput'),
     cancelNewBtn: document.getElementById('cancelNewBtn'),
-    errorBanner: document.getElementById('errorBanner'),
+    createSubmitBtn: document.getElementById('createSubmitBtn'),
     roomView: document.getElementById('roomView'),
     roomTopic: document.getElementById('roomTopic'),
+    roomModeBadge: document.getElementById('roomModeBadge'),
+    roomAccessBadge: document.getElementById('roomAccessBadge'),
     roomStatusBadge: document.getElementById('roomStatusBadge'),
     roomRoundInfo: document.getElementById('roomRoundInfo'),
-    roomSeats: document.getElementById('roomSeats'),
+    roomSeatsRow: document.getElementById('roomSeatsRow'),
+    runningBar: document.getElementById('runningBar'),
+    runningText: document.getElementById('runningText'),
+    compactDecisionHost: document.getElementById('compactDecisionHost'),
+    wideDecisionHost: document.getElementById('wideDecisionHost'),
     transcript: document.getElementById('transcript'),
-    steerForm: document.getElementById('steerForm'),
-    steerInput: document.getElementById('steerInput'),
+    newRepliesBtn: document.getElementById('newRepliesBtn'),
+    postForm: document.getElementById('postForm'),
+    messageInput: document.getElementById('messageInput'),
     postBtn: document.getElementById('postBtn'),
+    autoRunBtn: document.getElementById('autoRunBtn'),
     runRoundBtn: document.getElementById('runRoundBtn'),
-    stopRoundBtn: document.getElementById('stopRoundBtn'),
-    draftBtn: document.getElementById('draftBtn'),
+    stopBtn: document.getElementById('stopBtn'),
     closeBtn: document.getElementById('closeBtn'),
     deleteBtn: document.getElementById('deleteBtn'),
     emptyState: document.getElementById('emptyState'),
     emptyNewBtn: document.getElementById('emptyNewBtn'),
+    decisionCardTpl: document.getElementById('decisionCardTpl'),
   };
+
+  function rpc(method, payload) {
+    if (!mod || typeof mod.rpc !== 'function') {
+      return Promise.reject(new Error('Werk mod RPC bridge unavailable.'));
+    }
+    return mod.rpc(method, payload || {});
+  }
 
   function showError(msg) {
     if (!msg) {
@@ -56,17 +98,7 @@
     els.errorBanner.hidden = false;
   }
 
-  function formatTime(ts) {
-    try {
-      return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    } catch {
-      return '';
-    }
-  }
-
-  function providerFromModelId(modelId) {
-    const known = state.catalog.find((m) => m.modelId === modelId);
-    if (known?.provider) return known.provider;
+  function providerFromId(modelId) {
     const id = String(modelId || '');
     if (id.startsWith('claude-subscription/')) return 'Claude';
     if (id.startsWith('chatgpt-subscription/')) return 'ChatGPT';
@@ -75,461 +107,1009 @@
     return first ? first.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Custom';
   }
 
-  function labelFromModelId(modelId) {
-    const known = state.catalog.find((m) => m.modelId === modelId);
-    if (known) return known.label;
+  function labelFromId(modelId) {
+    const found = state.presets.find((p) => p.modelId === modelId);
+    if (found) return found.label;
     const last = String(modelId || '').split('/').pop() || modelId;
     return last.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()).trim() || modelId;
+  }
+
+  function formatTime(ts) {
+    if (!ts) return '';
+    try {
+      return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    } catch {
+      return '';
+    }
   }
 
   function getSelectedRoom() {
     return state.rooms.find((r) => r.id === state.selectedRoomId) || null;
   }
 
-  function upsertRoom(room) {
-    if (!room || !room.id) return;
-    const idx = state.rooms.findIndex((r) => r.id === room.id);
-    if (idx >= 0) {
-      state.rooms[idx] = room;
-    } else {
-      state.rooms.unshift(room);
-    }
-    state.rooms.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-    if (!state.selectedRoomId) {
-      state.selectedRoomId = room.id;
-    }
+  function toneClassForOutcome(outcomeState) {
+    if (outcomeState === 'unanimous') return 'cr-badge-good';
+    if (outcomeState === 'unresolved_conditions') return 'cr-badge-warn';
+    if (outcomeState === 'stable_disagreement') return 'cr-badge-bad';
+    if (outcomeState === 'in_progress') return 'cr-badge-info';
+    return '';
   }
 
-  function getFilteredCatalog(rawQuery) {
-    const q = String(rawQuery || '').trim().toLowerCase();
-    const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
-    const selectedIds = new Set(state.draftSeats.map((s) => s.modelId));
+  // --- Safe Markdown Renderer (HTML-escaped first, zero XSS) ---
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
 
-    const matches = state.catalog
-      .map((item) => {
-        const haystack = `${item.label} ${item.provider} ${item.modelId}`.toLowerCase();
-        const added = selectedIds.has(item.modelId);
-        if (tokens.length === 0) {
-          return { ...item, added, score: added ? 10 : 0 };
+  function formatInline(escaped) {
+    let s = escaped;
+    // Inline code
+    s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+    // Bold
+    s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+    // Italic
+    s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+    // Links [text](https://...)
+    s = s.replace(
+      /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+      '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
+    );
+    return s;
+  }
+
+  function renderMarkdown(rawText) {
+    const text = String(rawText || '').replace(/\r\n/g, '\n');
+    const codeBlocks = [];
+    const withPlaceholders = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, _lang, code) => {
+      const idx = codeBlocks.length;
+      codeBlocks.push(`<pre><code>${escapeHtml(code.replace(/\n$/, ''))}</code></pre>`);
+      return `\n@@CODEBLOCK_${idx}@@\n`;
+    });
+
+    const lines = withPlaceholders.split('\n');
+    const out = [];
+    let inUl = false;
+    let inOl = false;
+    let paraLines = [];
+
+    const flushPara = () => {
+      if (paraLines.length > 0) {
+        out.push(`<p>${paraLines.map((l) => formatInline(escapeHtml(l))).join('<br>')}</p>`);
+        paraLines = [];
+      }
+    };
+    const closeLists = () => {
+      if (inUl) {
+        out.push('</ul>');
+        inUl = false;
+      }
+      if (inOl) {
+        out.push('</ol>');
+        inOl = false;
+      }
+    };
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      const cbMatch = trimmed.match(/^@@CODEBLOCK_(\d+)@@$/);
+      if (cbMatch) {
+        flushPara();
+        closeLists();
+        out.push(codeBlocks[Number(cbMatch[1])]);
+        continue;
+      }
+      if (!trimmed) {
+        flushPara();
+        closeLists();
+        continue;
+      }
+      const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+      if (hMatch) {
+        flushPara();
+        closeLists();
+        const lvl = hMatch[1].length;
+        out.push(`<h${lvl}>${formatInline(escapeHtml(hMatch[2]))}</h${lvl}>`);
+        continue;
+      }
+      const bqMatch = trimmed.match(/^>\s?(.*)$/);
+      if (bqMatch) {
+        flushPara();
+        closeLists();
+        out.push(`<blockquote>${formatInline(escapeHtml(bqMatch[1]))}</blockquote>`);
+        continue;
+      }
+      const ulMatch = trimmed.match(/^[-*•]\s+(.+)$/);
+      if (ulMatch) {
+        flushPara();
+        if (inOl) {
+          out.push('</ol>');
+          inOl = false;
         }
-        if (!tokens.every((t) => haystack.includes(t))) return null;
-        const startsName = item.label.toLowerCase().startsWith(q) ? 0 : 1;
-        const inName = item.label.toLowerCase().includes(q) ? 0 : 1;
-        return { ...item, added, score: (added ? 20 : 0) + startsName * 2 + inName };
-      })
-      .filter(Boolean)
-      .sort((a, b) => a.score - b.score);
-
-    const exactExists = matches.some((m) => m.modelId.toLowerCase() === q);
-    const trimmed = String(rawQuery || '').trim();
-    if (trimmed && !exactExists && (trimmed.includes('/') || matches.length === 0)) {
-      matches.push({
-        label: `Use custom ID "${trimmed}"`,
-        provider: trimmed.includes('/') ? providerFromModelId(trimmed) : 'Custom',
-        modelId: trimmed,
-        added: selectedIds.has(trimmed),
-        isCustom: true,
-      });
+        if (!inUl) {
+          out.push('<ul>');
+          inUl = true;
+        }
+        out.push(`<li>${formatInline(escapeHtml(ulMatch[1]))}</li>`);
+        continue;
+      }
+      const olMatch = trimmed.match(/^\d+\.\s+(.+)$/);
+      if (olMatch) {
+        flushPara();
+        if (inUl) {
+          out.push('</ul>');
+          inUl = false;
+        }
+        if (!inOl) {
+          out.push('<ol>');
+          inOl = true;
+        }
+        out.push(`<li>${formatInline(escapeHtml(olMatch[1]))}</li>`);
+        continue;
+      }
+      closeLists();
+      paraLines.push(line);
     }
-
-    return matches;
+    flushPara();
+    closeLists();
+    return out.join('');
   }
 
-  function setDropdownOpen(open) {
-    state.dropdownOpen = Boolean(open) && state.draftSeats.length < MAX_SEATS;
-    els.modelDropdown.hidden = !state.dropdownOpen;
-    els.modelSearchInput.setAttribute('aria-expanded', state.dropdownOpen ? 'true' : 'false');
-    if (state.dropdownOpen) {
-      renderModelDropdown();
+  function stripStructuredHeaders(text, msg) {
+    if (!msg.position && !msg.condition && !msg.blocker) return text;
+    const lines = String(text || '').split(/\r?\n/);
+    let i = 0;
+    while (i < lines.length && i < 10) {
+      const s = lines[i].trim().replace(/^[-*•>\s]+/, '').replace(/^\*\*|\*\*$/g, '');
+      if (!s || /^(position|condition|blocker)\s*[:\-–—]/i.test(s)) {
+        i++;
+      } else {
+        break;
+      }
     }
+    const rest = lines.slice(i).join('\n').trim();
+    return rest || text;
+  }
+
+  async function copyToClipboard(text, btnEl) {
+    let ok = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        ok = false;
+      }
+    }
+    if (btnEl) {
+      const span = btnEl.querySelector('span');
+      const prev = span ? span.textContent : '';
+      if (span) span.textContent = ok ? 'Copied!' : 'Copy failed';
+      setTimeout(() => {
+        if (span) span.textContent = prev;
+      }, 1500);
+    }
+  }
+
+  function jumpToMessage(messageId) {
+    if (!messageId) return;
+    const el = els.transcript.querySelector(`[data-msg-id="${CSS.escape(messageId)}"]`);
+    if (!el) return;
+    // Expand parent round group if collapsed
+    const group = el.closest('.cr-round-group');
+    if (group && group.classList.contains('is-collapsed')) {
+      group.classList.remove('is-collapsed');
+      const key = group.getAttribute('data-round-key');
+      if (key) state.collapsedRounds.delete(key);
+    }
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.classList.remove('is-flash');
+    void el.offsetWidth;
+    el.classList.add('is-flash');
+    setTimeout(() => el.classList.remove('is-flash'), 1400);
+  }
+
+  // --- New Room Form Helpers ---
+  function renderProviderBadges() {
+    const providers = Array.from(new Set(state.draftSeats.map((s) => providerFromId(s.modelId))));
+    els.providerBadges.innerHTML = '';
+    if (providers.length === 0) return;
+    const prefix = document.createElement('span');
+    prefix.className = 'cr-muted';
+    prefix.style.fontSize = '11px';
+    prefix.textContent = 'Sent to:';
+    els.providerBadges.appendChild(prefix);
+    providers.forEach((p) => {
+      const b = document.createElement('span');
+      b.className = 'cr-provider-badge';
+      b.textContent = p;
+      els.providerBadges.appendChild(b);
+    });
+  }
+
+  function renderDraftSeats() {
+    els.seatCount.textContent = `${state.draftSeats.length}/${state.maxSeats}`;
+    els.seatList.innerHTML = '';
+    state.draftSeats.forEach((seat, idx) => {
+      const row = document.createElement('div');
+      row.className = 'cr-seat-row';
+
+      const dot = document.createElement('span');
+      dot.className = `cr-seat-dot cr-dot-${idx % 6}`;
+
+      const name = document.createElement('span');
+      name.className = 'cr-seat-name';
+      name.textContent = seat.label || labelFromId(seat.modelId);
+
+      const prov = document.createElement('span');
+      prov.className = 'cr-seat-provider';
+      prov.textContent = providerFromId(seat.modelId);
+
+      const idSpan = document.createElement('span');
+      idSpan.className = 'cr-seat-id';
+      idSpan.textContent = seat.modelId;
+
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'cr-seat-remove';
+      rm.title = 'Remove seat';
+      rm.innerHTML = '<werk-icon name="x" size="12"></werk-icon>';
+      rm.addEventListener('click', () => {
+        state.draftSeats.splice(idx, 1);
+        renderDraftSeats();
+        if (!els.modelDropdown.hidden) renderModelDropdown();
+      });
+
+      row.append(dot, name, prov, idSpan, rm);
+      els.seatList.appendChild(row);
+    });
+    renderProviderBadges();
   }
 
   function addDraftSeat(modelId, label) {
-    const trimmed = String(modelId || '').trim();
-    if (!trimmed) return;
-    if (state.draftSeats.length >= MAX_SEATS) {
-      showError(`Maximum ${MAX_SEATS} seats per room.`);
-      setDropdownOpen(false);
-      return;
-    }
-    if (state.draftSeats.some((s) => s.modelId === trimmed)) return;
-    showError('');
+    const id = String(modelId || '').trim();
+    if (!id) return;
+    if (state.draftSeats.length >= state.maxSeats) return;
+    if (state.draftSeats.some((s) => s.modelId === id)) return;
     state.draftSeats.push({
-      modelId: trimmed,
-      label: label || labelFromModelId(trimmed),
+      modelId: id,
+      label: label || labelFromId(id),
     });
+    renderDraftSeats();
     els.modelSearchInput.value = '';
-    state.activeIndex = 0;
-    renderSeatPicker();
-    if (state.draftSeats.length >= MAX_SEATS) {
-      setDropdownOpen(false);
-    } else if (state.dropdownOpen) {
-      renderModelDropdown();
-    }
-  }
-
-  function removeDraftSeat(modelId) {
-    state.draftSeats = state.draftSeats.filter((s) => s.modelId !== modelId);
-    renderSeatPicker();
-    if (state.dropdownOpen) renderModelDropdown();
+    closeModelDropdown();
   }
 
   function renderModelDropdown() {
-    const items = getFilteredCatalog(els.modelSearchInput.value);
-    els.modelDropdown.innerHTML = '';
+    const q = els.modelSearchInput.value.trim().toLowerCase();
+    const selectedIds = new Set(state.draftSeats.map((s) => s.modelId));
+    const matches = state.presets.filter((m) => {
+      if (!q) return true;
+      return (
+        m.label.toLowerCase().includes(q) ||
+        m.provider.toLowerCase().includes(q) ||
+        m.modelId.toLowerCase().includes(q)
+      );
+    });
 
+    const items = matches.map((m) => ({
+      modelId: m.modelId,
+      label: m.label,
+      provider: m.provider,
+      selected: selectedIds.has(m.modelId),
+      custom: false,
+    }));
+
+    // Only suggest adding as custom ID when query actually looks like a provider/model ID
+    const rawQ = els.modelSearchInput.value.trim();
+    const looksLikeModelId = rawQ.includes('/') || rawQ.includes(':');
+    if (looksLikeModelId && !items.some((i) => i.modelId.toLowerCase() === q) && !selectedIds.has(rawQ)) {
+      items.push({
+        modelId: rawQ,
+        label: `Use custom ID: ${rawQ}`,
+        provider: providerFromId(rawQ),
+        selected: false,
+        custom: true,
+      });
+    }
+
+    state.ddItems = items;
+    if (state.ddActiveIdx >= items.length) state.ddActiveIdx = items.length - 1;
+    if (state.ddActiveIdx < 0 && items.length > 0) state.ddActiveIdx = 0;
+
+    els.modelDropdown.innerHTML = '';
     if (items.length === 0) {
       const empty = document.createElement('div');
-      empty.className = 'cr-dropdown-empty';
-      empty.textContent = 'No matching models. Type a full Werk model ID to add it.';
+      empty.className = 'cr-dd-empty';
+      empty.textContent = 'No matching models. Enter a full provider/model ID to add a custom seat.';
       els.modelDropdown.appendChild(empty);
-      return;
-    }
-
-    const selectableIndices = items
-      .map((item, idx) => (!item.added ? idx : -1))
-      .filter((idx) => idx >= 0);
-
-    if (selectableIndices.length > 0 && !selectableIndices.includes(state.activeIndex)) {
-      state.activeIndex = selectableIndices[0];
-    }
-
-    items.forEach((item, idx) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.role = 'option';
-      btn.className = 'cr-dropdown-item';
-      if (item.added) btn.classList.add('is-added');
-      if (idx === state.activeIndex && !item.added) btn.classList.add('is-active');
-      btn.disabled = item.added;
-
-      const top = document.createElement('div');
-      top.className = 'cr-dropdown-top';
-
-      const name = document.createElement('span');
-      name.className = 'cr-dropdown-name';
-      name.textContent = item.label;
-
-      const tag = document.createElement('span');
-      tag.className = 'cr-provider-tag';
-      tag.textContent = item.added ? 'Added' : item.provider;
-
-      top.appendChild(name);
-      top.appendChild(tag);
-
-      const idEl = document.createElement('span');
-      idEl.className = 'cr-dropdown-id';
-      idEl.textContent = item.isCustom ? 'Custom Werk model ID' : item.modelId;
-
-      btn.appendChild(top);
-      btn.appendChild(idEl);
-
-      btn.addEventListener('mousedown', (e) => {
-        e.preventDefault();
-        if (item.added) return;
-        addDraftSeat(item.modelId, item.isCustom ? labelFromModelId(item.modelId) : item.label);
-      });
-
-      btn.addEventListener('mouseenter', () => {
-        if (item.added) return;
-        state.activeIndex = idx;
-        for (const el of els.modelDropdown.querySelectorAll('.cr-dropdown-item')) {
-          el.classList.remove('is-active');
-        }
-        btn.classList.add('is-active');
-      });
-
-      els.modelDropdown.appendChild(btn);
-    });
-  }
-
-  function renderSeatPicker() {
-    els.seatCount.textContent = `${state.draftSeats.length}/${MAX_SEATS}`;
-    els.modelSearchInput.disabled = state.draftSeats.length >= MAX_SEATS;
-    els.modelSearchInput.placeholder =
-      state.draftSeats.length >= MAX_SEATS
-        ? `Max ${MAX_SEATS} seats reached`
-        : 'Search models (Fable, Grok, DeepSeek…)';
-
-    els.seatList.innerHTML = '';
-    if (state.draftSeats.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'cr-muted';
-      empty.textContent = 'Search below to add 1–6 models.';
-      els.seatList.appendChild(empty);
     } else {
-      for (const seat of state.draftSeats) {
-        const row = document.createElement('div');
-        row.className = 'cr-seat-row';
-        row.title = seat.modelId;
+      items.forEach((item, idx) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'cr-dd-item';
+        if (idx === state.ddActiveIdx) btn.classList.add('is-active');
+        if (item.selected) btn.classList.add('is-selected');
+        btn.disabled = item.selected || state.draftSeats.length >= state.maxSeats;
 
         const main = document.createElement('div');
-        main.className = 'cr-seat-main';
-
+        main.className = 'cr-dd-main';
         const lbl = document.createElement('span');
-        lbl.className = 'cr-seat-label';
-        lbl.textContent = seat.label;
+        lbl.className = 'cr-dd-label';
+        lbl.textContent = item.label;
+        const sub = document.createElement('span');
+        sub.className = 'cr-dd-id';
+        sub.textContent = item.modelId;
+        main.append(lbl, sub);
 
-        const tag = document.createElement('span');
-        tag.className = 'cr-provider-tag';
-        tag.textContent = providerFromModelId(seat.modelId);
+        const prov = document.createElement('span');
+        prov.className = 'cr-seat-provider';
+        prov.textContent = item.selected ? 'Added' : item.provider;
 
-        main.appendChild(lbl);
-        main.appendChild(tag);
-
-        const removeBtn = document.createElement('button');
-        removeBtn.type = 'button';
-        removeBtn.className = 'cr-seat-remove';
-        removeBtn.title = `Remove ${seat.label}`;
-        removeBtn.textContent = '×';
-        removeBtn.addEventListener('click', () => removeDraftSeat(seat.modelId));
-
-        row.appendChild(main);
-        row.appendChild(removeBtn);
-        els.seatList.appendChild(row);
-      }
+        btn.append(main, prov);
+        btn.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          if (!btn.disabled) {
+            addDraftSeat(item.modelId, item.custom ? labelFromId(item.modelId) : item.label);
+          }
+        });
+        els.modelDropdown.appendChild(btn);
+      });
     }
+
+    els.modelDropdown.hidden = false;
+    els.modelSearchInput.setAttribute('aria-expanded', 'true');
   }
 
-  function renderRoomSelect() {
+  function closeModelDropdown() {
+    els.modelDropdown.hidden = true;
+    els.modelSearchInput.setAttribute('aria-expanded', 'false');
+    state.ddActiveIdx = -1;
+  }
+
+  function updateModeUI() {
+    els.modeSelector.querySelectorAll('.cr-mode-btn').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.mode === state.draftMode);
+    });
+    const showOpts = state.draftMode === 'decision';
+    els.optionsField.hidden = !showOpts;
+  }
+
+  function updateAccessUI() {
+    els.accessSelector.querySelectorAll('.cr-access-btn').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.access === state.draftAccess);
+    });
+    els.accessDisclosure.hidden = state.draftAccess !== 'workspace';
+  }
+
+  async function openNewRoomForm() {
+    showError('');
+    state.showNewForm = true;
+    state.draftMode = 'decision';
+    state.draftAccess = 'text-only';
+    state.draftSeats = state.defaultSeats.map((s) => ({ modelId: s.modelId, label: s.label }));
+    els.topicInput.value = '';
+    els.optionsInput.value = '';
+    els.maxRoundsInput.value = String(state.settings.maxRounds || 3);
+    els.autoRunInput.checked = true;
+    els.anonymousInput.checked = false;
+    updateModeUI();
+    updateAccessUI();
+    renderDraftSeats();
+    renderVisibility();
+
+    // Load editable context preview from host (COUNCIL-PREFERENCES.md if present)
+    els.contextMeta.textContent = 'Checking workspace preferences…';
+    try {
+      const preview = await rpc('previewContext', { workspacePath: ctx.workspacePath });
+      if (preview && preview.preferencesFound) {
+        els.contextPreviewInput.value = preview.preferencesText || '';
+        els.contextMeta.textContent = `Loaded from ${preview.preferencesFile}. Edit or clear before starting.`;
+      } else {
+        els.contextPreviewInput.value = '';
+        els.contextMeta.textContent = preview?.preferencesFile
+          ? `No ${preview.preferencesFile} found. Add optional shared context above.`
+          : 'Add optional shared context above.';
+      }
+    } catch {
+      els.contextMeta.textContent = 'Add optional shared context above.';
+    }
+
+    setTimeout(() => els.topicInput.focus(), 30);
+  }
+
+  function closeNewRoomForm() {
+    state.showNewForm = false;
+    closeModelDropdown();
+    renderVisibility();
+  }
+
+  // --- Rendering Rooms & Decision Card ---
+  function renderRoomLists() {
+    // Compact select
     els.roomSelect.innerHTML = '';
     if (state.rooms.length === 0) {
       const opt = document.createElement('option');
       opt.value = '';
-      opt.textContent = 'No rooms';
+      opt.textContent = 'No rooms yet';
       els.roomSelect.appendChild(opt);
       els.roomSelect.disabled = true;
+    } else {
+      els.roomSelect.disabled = false;
+      state.rooms.forEach((r) => {
+        const opt = document.createElement('option');
+        opt.value = r.id;
+        opt.textContent = `${r.topic} (${r.round}/${r.maxRounds})`;
+        if (r.id === state.selectedRoomId) opt.selected = true;
+        els.roomSelect.appendChild(opt);
+      });
+    }
+
+    // Wide sidebar list
+    const q = state.roomFilter.trim().toLowerCase();
+    const filtered = q
+      ? state.rooms.filter(
+          (r) =>
+            r.topic.toLowerCase().includes(q) ||
+            (r.mode || '').toLowerCase().includes(q) ||
+            (r.decision?.outcomeLabel || '').toLowerCase().includes(q)
+        )
+      : state.rooms;
+
+    els.roomList.innerHTML = '';
+    if (filtered.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'cr-dd-empty';
+      empty.textContent = state.rooms.length === 0 ? 'No rooms yet' : 'No matching rooms';
+      els.roomList.appendChild(empty);
       return;
     }
-    els.roomSelect.disabled = false;
-    for (const room of state.rooms) {
-      const opt = document.createElement('option');
-      opt.value = room.id;
-      const prefix = room.running ? '● ' : room.status === 'closed' ? '✓ ' : '';
-      opt.textContent = `${prefix}${room.topic}`;
-      if (room.id === state.selectedRoomId) opt.selected = true;
-      els.roomSelect.appendChild(opt);
-    }
+
+    filtered.forEach((r) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cr-room-item';
+      if (r.id === state.selectedRoomId && !state.showNewForm) btn.classList.add('is-active');
+
+      const topic = document.createElement('div');
+      topic.className = 'cr-room-item-topic';
+      topic.textContent = r.topic;
+
+      const meta = document.createElement('div');
+      meta.className = 'cr-room-item-meta';
+      const left = document.createElement('span');
+      left.textContent = `${r.mode || 'decision'} · R${r.round}/${r.maxRounds}`;
+      const right = document.createElement('span');
+      right.textContent = r.running ? 'Running…' : r.decision?.outcomeLabel || r.status;
+      meta.append(left, right);
+
+      btn.append(topic, meta);
+      btn.addEventListener('click', () => {
+        state.selectedRoomId = r.id;
+        state.showNewForm = false;
+        renderAll();
+      });
+      els.roomList.appendChild(btn);
+    });
   }
 
-  function renderRoomView() {
-    els.newRoomCard.hidden = !state.showNewForm;
-    if (state.showNewForm) renderSeatPicker();
+  function buildDecisionCardElement(room) {
+    const frag = els.decisionCardTpl.content.cloneNode(true);
+    const card = frag.querySelector('.cr-decision-card');
+    const dec = room.decision || {
+      outcomeState: 'pending',
+      outcomeLabel: 'Ready',
+      outcomeDetail: '',
+      tally: [],
+      conditions: [],
+      shifts: [],
+      markdown: '',
+    };
 
-    const room = getSelectedRoom();
-    if (!room) {
-      els.roomView.hidden = true;
-      els.emptyState.hidden = state.showNewForm;
+    const badge = card.querySelector('.cr-dc-state');
+    badge.textContent = dec.outcomeLabel || 'Ready';
+    const tone = toneClassForOutcome(dec.outcomeState);
+    badge.classList.add(tone || 'cr-badge-neutral');
+
+    card.querySelector('.cr-dc-detail').textContent = dec.outcomeDetail || '';
+
+    // Tally
+    const tallySec = card.querySelector('.cr-dc-tally-sec');
+    const tallyBox = card.querySelector('.cr-dc-tally');
+    if (Array.isArray(dec.tally) && dec.tally.length > 0) {
+      tallySec.hidden = false;
+      const total = Math.max(1, room.seats.length);
+      dec.tally.forEach((item) => {
+        const row = document.createElement('div');
+        row.className = 'cr-tally-row';
+
+        const head = document.createElement('div');
+        head.className = 'cr-tally-head';
+        const lbl = document.createElement('span');
+        lbl.className = 'cr-tally-label';
+        lbl.textContent = item.label;
+        const cnt = document.createElement('span');
+        cnt.className = 'cr-tally-count';
+        cnt.textContent = `${item.count}/${total}`;
+        head.append(lbl, cnt);
+
+        const bar = document.createElement('div');
+        bar.className = 'cr-tally-bar';
+        const fill = document.createElement('div');
+        fill.className = 'cr-tally-fill';
+        fill.style.width = `${Math.round((item.count / total) * 100)}%`;
+        bar.appendChild(fill);
+
+        const seatsRow = document.createElement('div');
+        seatsRow.className = 'cr-tally-seats';
+        (item.seats || []).forEach((s) => {
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.className = 'cr-jump-chip';
+          chip.textContent = s.label;
+          chip.title = `Jump to ${s.label}'s argument`;
+          chip.addEventListener('click', () => jumpToMessage(s.messageId));
+          seatsRow.appendChild(chip);
+        });
+
+        row.append(head, bar, seatsRow);
+        tallyBox.appendChild(row);
+      });
+    }
+
+    // Conditions & Blockers
+    const condSec = card.querySelector('.cr-dc-cond-sec');
+    const condBox = card.querySelector('.cr-dc-conditions');
+    if (Array.isArray(dec.conditions) && dec.conditions.length > 0) {
+      condSec.hidden = false;
+      dec.conditions.forEach((c) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'cr-cond-item';
+        if (c.type === 'blocker') btn.classList.add('is-blocker');
+        const meta = document.createElement('div');
+        meta.className = 'cr-cond-meta';
+        meta.textContent = `${c.type === 'blocker' ? 'Blocker' : 'Condition'} · ${c.seatLabel} (R${c.round})`;
+        const body = document.createElement('div');
+        body.textContent = c.text;
+        btn.append(meta, body);
+        btn.addEventListener('click', () => jumpToMessage(c.messageId));
+        condBox.appendChild(btn);
+      });
+    }
+
+    // Position shifts
+    const shiftSec = card.querySelector('.cr-dc-shift-sec');
+    const shiftBox = card.querySelector('.cr-dc-shifts');
+    if (Array.isArray(dec.shifts) && dec.shifts.length > 0) {
+      shiftSec.hidden = false;
+      dec.shifts.forEach((sh) => {
+        const item = document.createElement('div');
+        item.className = 'cr-shift-item';
+        const line = document.createElement('div');
+        line.innerHTML = `<strong>${escapeHtml(sh.seatLabel)}</strong> (R${sh.fromRound}→R${sh.toRound}): ${escapeHtml(sh.fromPosition)} → <strong>${escapeHtml(sh.toPosition)}</strong>`;
+        const links = document.createElement('div');
+        links.className = 'cr-shift-links';
+        const toBtn = document.createElement('button');
+        toBtn.type = 'button';
+        toBtn.className = 'cr-link-btn';
+        toBtn.textContent = 'View shift';
+        toBtn.addEventListener('click', () => jumpToMessage(sh.messageId));
+        links.appendChild(toBtn);
+        if (sh.precedingMessageId) {
+          const prevBtn = document.createElement('button');
+          prevBtn.type = 'button';
+          prevBtn.className = 'cr-link-btn';
+          prevBtn.textContent = 'Preceding turn';
+          prevBtn.addEventListener('click', () => jumpToMessage(sh.precedingMessageId));
+          links.appendChild(prevBtn);
+        }
+        item.append(line, links);
+        shiftBox.appendChild(item);
+      });
+    }
+
+    // Actions
+    const copyBtn = card.querySelector('.cr-dc-copy-btn');
+    copyBtn.addEventListener('click', () => copyToClipboard(dec.markdown || '', copyBtn));
+
+    const synthBtn = card.querySelector('.cr-dc-synth-btn');
+    synthBtn.disabled = room.messages.length === 0;
+    synthBtn.addEventListener('click', async () => {
+      try {
+        showError('');
+        await rpc('draftPlan', {
+          roomId: room.id,
+          threadId: ctx.threadId,
+          workspaceId: ctx.workspaceId,
+        });
+      } catch (err) {
+        showError(err?.message || String(err));
+      }
+    });
+
+    return card;
+  }
+
+  function renderTranscript(room) {
+    const tEl = els.transcript;
+    const isSameRoom = state.lastRenderedRoomId === room.id;
+    const prevScrollTop = tEl.scrollTop;
+    const distanceFromBottom = tEl.scrollHeight - (tEl.scrollTop + tEl.clientHeight);
+    const wasNearBottom = !isSameRoom || distanceFromBottom < 56;
+    const hadMoreMessages = isSameRoom && room.messages.length > state.lastMessageCount;
+
+    tEl.innerHTML = '';
+
+    if (room.messages.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'cr-dd-empty';
+      empty.style.padding = '20px 10px';
+      empty.textContent = room.running
+        ? 'Round 1 is running in parallel across all seats…'
+        : 'No messages yet. Click Auto-run or 1 Round below to begin deliberation.';
+      tEl.appendChild(empty);
+      state.lastRenderedRoomId = room.id;
+      state.lastMessageCount = 0;
+      els.newRepliesBtn.hidden = true;
       return;
     }
 
-    els.emptyState.hidden = true;
-    els.roomView.hidden = false;
+    const seatIdxMap = new Map();
+    room.seats.forEach((s, i) => seatIdxMap.set(s.id, i));
 
-    const activeSet = new Set(Array.isArray(room.activeSeats) ? room.activeSeats : []);
-    const activeNames = (room.seats || [])
-      .filter((s) => activeSet.has(s.id))
-      .map((s) => s.label);
+    // Group messages by round preserving chronological order
+    const groups = [];
+    for (const m of room.messages) {
+      const rNum = typeof m.round === 'number' ? m.round : 1;
+      const last = groups[groups.length - 1];
+      if (!last || last.round !== rNum) {
+        groups.push({ round: rNum, messages: [m] });
+      } else {
+        last.messages.push(m);
+      }
+    }
 
-    els.roomTopic.textContent = room.topic;
-    els.roomStatusBadge.textContent = room.running
-      ? activeNames.length > 0
-        ? `Thinking (${activeNames.length})…`
-        : 'Running…'
-      : room.status === 'open'
-        ? 'Open'
-        : 'Closed';
-    els.roomStatusBadge.className = `werk-badge ${
-      room.running ? 'cr-badge-info' : room.status === 'open' ? 'cr-badge-ok' : ''
-    }`;
-    const anonNote = room.anonymous ? ' · Anonymous' : '';
-    const thinkingNote =
-      room.running && activeNames.length > 0 ? ` · Waiting on ${activeNames.join(', ')}` : '';
-    els.roomRoundInfo.textContent = `Round ${room.round}/${room.maxRounds}${anonNote}${thinkingNote}`;
+    groups.forEach((g, gIdx) => {
+      const roundKey = `${room.id}:${g.round}:${gIdx}`;
+      const groupEl = document.createElement('div');
+      groupEl.className = 'cr-round-group';
+      groupEl.setAttribute('data-round-key', roundKey);
+      if (state.collapsedRounds.has(roundKey)) {
+        groupEl.classList.add('is-collapsed');
+      }
 
-    els.roomSeats.innerHTML = '';
-    (room.seats || []).forEach((seat, idx) => {
-      const badge = document.createElement('span');
-      const isThinking = activeSet.has(seat.id);
-      badge.className = `cr-badge ${isThinking ? 'cr-badge-thinking' : ''}`.trim();
-      badge.title = seat.modelId;
-      const alias = room.anonymous ? ` (${String.fromCharCode(65 + idx)})` : '';
-      badge.textContent = `${isThinking ? '● ' : ''}${seat.label}${alias}`;
-      els.roomSeats.appendChild(badge);
-    });
+      const headerBtn = document.createElement('button');
+      headerBtn.type = 'button';
+      headerBtn.className = 'cr-round-header';
+      const label =
+        g.round === 0
+          ? 'Context / Steering'
+          : g.round === 1
+            ? `Round 1 · Independent opening (${g.messages.length})`
+            : `Round ${g.round} (${g.messages.length})`;
+      headerBtn.textContent = label;
+      headerBtn.addEventListener('click', () => {
+        const collapsed = groupEl.classList.toggle('is-collapsed');
+        if (collapsed) state.collapsedRounds.add(roundKey);
+        else state.collapsedRounds.delete(roundKey);
+      });
 
-    els.transcript.innerHTML = '';
-    if (!room.messages || room.messages.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'cr-muted';
-      empty.style.padding = '12px 4px';
-      empty.textContent = 'No messages yet. Add context below or click "Run Round" to start.';
-      els.transcript.appendChild(empty);
-    } else {
-      for (const msg of room.messages) {
+      const bodyEl = document.createElement('div');
+      bodyEl.className = 'cr-round-body';
+
+      g.messages.forEach((m) => {
         const card = document.createElement('article');
-        const cls = msg.error ? 'cr-msg-error' : !msg.modelId ? 'cr-msg-human' : '';
-        card.className = `cr-msg ${cls}`.trim();
+        card.className = 'cr-msg';
+        card.setAttribute('data-msg-id', m.id);
+
+        if (m.error) {
+          card.classList.add('is-error');
+        } else if (!m.seatId) {
+          card.classList.add('is-user');
+        } else {
+          const sIdx = seatIdxMap.has(m.seatId) ? seatIdxMap.get(m.seatId) : 0;
+          card.classList.add(`cr-accent-${sIdx % 6}`);
+        }
 
         const head = document.createElement('div');
         head.className = 'cr-msg-head';
 
         const senderWrap = document.createElement('div');
-        senderWrap.className = 'cr-msg-sender';
-        senderWrap.appendChild(document.createTextNode(msg.sender || 'Unknown'));
-        if (msg.seatAlias) {
-          const aliasBadge = document.createElement('span');
-          aliasBadge.className = 'cr-provider-tag';
-          aliasBadge.textContent = msg.seatAlias;
-          senderWrap.appendChild(aliasBadge);
-        }
-
-        if (msg.agreed) {
-          const agreeBadge = document.createElement('span');
-          agreeBadge.className = 'cr-badge cr-badge-ok';
-          agreeBadge.textContent = 'AGREE';
-          senderWrap.appendChild(agreeBadge);
+        senderWrap.className = 'cr-msg-sender-wrap';
+        const sender = document.createElement('span');
+        sender.className = 'cr-msg-sender';
+        sender.textContent = m.sender;
+        senderWrap.appendChild(sender);
+        if (m.seatAlias) {
+          const alias = document.createElement('span');
+          alias.className = 'cr-msg-alias';
+          alias.textContent = `(${m.seatAlias})`;
+          senderWrap.appendChild(alias);
         }
 
         const time = document.createElement('span');
         time.className = 'cr-msg-time';
-        time.textContent = formatTime(msg.at);
+        time.textContent = formatTime(m.at);
+        head.append(senderWrap, time);
+        card.appendChild(head);
 
-        head.appendChild(senderWrap);
-        head.appendChild(time);
+        if (m.position || m.condition || m.blocker) {
+          const tags = document.createElement('div');
+          tags.className = 'cr-msg-tags';
+          if (m.position) {
+            const p = document.createElement('span');
+            p.className = 'cr-pos-chip';
+            p.textContent = `Position: ${m.position}`;
+            tags.appendChild(p);
+          }
+          if (m.condition) {
+            const c = document.createElement('span');
+            c.className = 'cr-cond-chip';
+            c.textContent = `Condition: ${m.condition}`;
+            tags.appendChild(c);
+          }
+          if (m.blocker) {
+            const b = document.createElement('span');
+            b.className = 'cr-block-chip';
+            b.textContent = `Blocker: ${m.blocker}`;
+            tags.appendChild(b);
+          }
+          card.appendChild(tags);
+        }
 
         const body = document.createElement('div');
         body.className = 'cr-msg-body';
-        body.textContent = msg.text || '';
-
-        card.appendChild(head);
+        if (m.error) {
+          body.textContent = m.text;
+        } else {
+          body.innerHTML = renderMarkdown(stripStructuredHeaders(m.text, m));
+        }
         card.appendChild(body);
-        els.transcript.appendChild(card);
+
+        // Stage 3: Honest snapshot-based Retry button on errored seat cards
+        if (m.error && m.seatId) {
+          const footer = document.createElement('div');
+          footer.className = 'cr-msg-footer';
+          const retryBtn = document.createElement('button');
+          retryBtn.type = 'button';
+          retryBtn.className = 'werk-btn werk-btn-ghost cr-btn-sm';
+          retryBtn.disabled = Boolean(room.running);
+          retryBtn.innerHTML = '<werk-icon name="rotate-ccw" size="12"></werk-icon><span>Retry seat</span>';
+          retryBtn.title = 'Retry this seat using its exact original round snapshot';
+          retryBtn.addEventListener('click', async () => {
+            try {
+              showError('');
+              await rpc('retrySeat', {
+                roomId: room.id,
+                messageId: m.id,
+                workspaceId: ctx.workspaceId,
+              });
+            } catch (err) {
+              showError(err?.message || String(err));
+            }
+          });
+          footer.appendChild(retryBtn);
+          card.appendChild(footer);
+        }
+
+        bodyEl.appendChild(card);
+      });
+
+      groupEl.append(headerBtn, bodyEl);
+      tEl.appendChild(groupEl);
+    });
+
+    // Preserve scroll position unless user was already at bottom
+    if (wasNearBottom) {
+      tEl.scrollTop = tEl.scrollHeight;
+      state.unseenReplies = false;
+      els.newRepliesBtn.hidden = true;
+    } else {
+      tEl.scrollTop = prevScrollTop;
+      if (hadMoreMessages) {
+        state.unseenReplies = true;
+        els.newRepliesBtn.hidden = false;
       }
-      els.transcript.scrollTop = els.transcript.scrollHeight;
     }
 
-    const isClosed = room.status !== 'open';
-    const isRunning = Boolean(room.running);
-    els.runRoundBtn.hidden = isRunning;
-    els.runRoundBtn.disabled = isClosed || isRunning;
-    els.stopRoundBtn.hidden = !isRunning;
-    els.closeBtn.textContent = isClosed ? 'Reopen' : 'Close';
-    els.draftBtn.disabled = !room.messages || room.messages.filter((m) => !m.error).length === 0;
+    state.lastRenderedRoomId = room.id;
+    state.lastMessageCount = room.messages.length;
   }
 
-  function render() {
-    renderRoomSelect();
-    renderRoomView();
+  function renderActiveRoom() {
+    const room = getSelectedRoom();
+    if (!room) return;
+
+    els.roomTopic.textContent = room.topic;
+    els.roomModeBadge.textContent = room.mode || 'decision';
+    els.roomAccessBadge.textContent = room.accessMode === 'workspace' ? 'Workspace (RO prompt)' : 'Text-only';
+    els.roomStatusBadge.textContent = room.running ? 'Running' : room.status === 'closed' ? 'Closed' : 'Open';
+    els.roomStatusBadge.className = 'werk-badge';
+    if (room.running) els.roomStatusBadge.classList.add('cr-badge-info');
+    else if (room.status === 'open') els.roomStatusBadge.classList.add('cr-badge-good');
+    else els.roomStatusBadge.classList.add('cr-badge-neutral');
+
+    els.roomRoundInfo.textContent = `Round ${room.round} / ${room.maxRounds}${room.anonymous ? ' · Anonymous' : ''}`;
+
+    // Seat pills with active spinner indicator
+    const activeSet = new Set(room.activeSeats || []);
+    els.roomSeatsRow.innerHTML = '';
+    room.seats.forEach((s, idx) => {
+      const pill = document.createElement('span');
+      pill.className = 'cr-seat-pill';
+      if (activeSet.has(s.id)) pill.classList.add('is-thinking');
+      const dot = document.createElement('span');
+      dot.className = `cr-seat-dot cr-dot-${idx % 6}`;
+      const lbl = document.createElement('span');
+      lbl.textContent = activeSet.has(s.id) ? `${s.label}…` : s.label;
+      pill.append(dot, lbl);
+      els.roomSeatsRow.appendChild(pill);
+    });
+
+    if (room.running) {
+      els.runningBar.hidden = false;
+      const activeNames = room.seats
+        .filter((s) => activeSet.has(s.id))
+        .map((s) => s.label)
+        .join(', ');
+      const prefix = room.autoRunning ? 'Auto-running' : 'Running';
+      els.runningText.textContent = activeNames
+        ? `${prefix} Round ${room.round}/${room.maxRounds} — waiting on ${activeNames}…`
+        : `${prefix} Round ${room.round}/${room.maxRounds}…`;
+    } else {
+      els.runningBar.hidden = true;
+    }
+
+    // Decision Card (rendered to both compact & wide mounts; CSS displays active one)
+    els.compactDecisionHost.innerHTML = '';
+    els.wideDecisionHost.innerHTML = '';
+    els.compactDecisionHost.appendChild(buildDecisionCardElement(room));
+    els.wideDecisionHost.appendChild(buildDecisionCardElement(room));
+
+    // Transcript
+    renderTranscript(room);
+
+    // Controls state
+    const isClosed = room.status === 'closed';
+    const isRunning = Boolean(room.running);
+    els.autoRunBtn.hidden = isRunning;
+    els.runRoundBtn.hidden = isRunning;
+    els.stopBtn.hidden = !isRunning;
+
+    els.autoRunBtn.disabled = isClosed || isRunning || room.round >= room.maxRounds;
+    els.runRoundBtn.disabled = isClosed || isRunning || room.round >= room.maxRounds;
+    els.closeBtn.textContent = isClosed ? 'Reopen' : 'Close';
+    els.closeBtn.disabled = isRunning;
+    els.postBtn.disabled = isRunning;
+  }
+
+  function renderVisibility() {
+    const hasRooms = state.rooms.length > 0;
+    els.newRoomCard.hidden = !state.showNewForm;
+    els.roomView.hidden = state.showNewForm || !hasRooms;
+    els.emptyState.hidden = state.showNewForm || hasRooms;
+  }
+
+  function renderAll() {
+    if (!state.selectedRoomId || !state.rooms.some((r) => r.id === state.selectedRoomId)) {
+      state.selectedRoomId = state.rooms[0]?.id || null;
+    }
+    renderRoomLists();
+    renderVisibility();
+    if (!state.showNewForm && state.selectedRoomId) {
+      renderActiveRoom();
+    }
   }
 
   async function refreshState() {
     try {
-      showError('');
-      const data = await api.rpc('getState');
-      state.rooms = Array.isArray(data.rooms) ? data.rooms : [];
-      state.settings = data.settings || state.settings;
-      state.catalog = Array.isArray(data.catalog)
-        ? data.catalog
-        : Array.isArray(data.presets)
-          ? data.presets
-          : [];
-      if (state.draftSeats.length === 0 && Array.isArray(data.defaultSeats)) {
-        state.draftSeats = data.defaultSeats.map((s) => ({
-          modelId: s.modelId,
-          label: s.label,
-        }));
-      }
-      if (state.settings.maxRounds) {
-        els.maxRoundsInput.value = String(state.settings.maxRounds);
-      }
-      if (!state.selectedRoomId || !state.rooms.some((r) => r.id === state.selectedRoomId)) {
-        state.selectedRoomId = state.rooms[0]?.id || null;
-      }
-      render();
+      const res = await rpc('getState');
+      state.rooms = Array.isArray(res.rooms) ? res.rooms : [];
+      state.settings = res.settings || state.settings;
+      state.defaultSeats = Array.isArray(res.defaultSeats) ? res.defaultSeats : [];
+      state.presets = Array.isArray(res.presets) ? res.presets : [];
+      state.maxSeats = Number(res.maxSeats || 6);
+      renderAll();
     } catch (err) {
       showError(err?.message || String(err));
     }
   }
 
+  // --- Event Listeners ---
   els.toggleNewBtn.addEventListener('click', () => {
-    state.showNewForm = !state.showNewForm;
-    render();
-    if (state.showNewForm) els.topicInput.focus();
+    if (state.showNewForm) closeNewRoomForm();
+    else openNewRoomForm();
   });
+  els.sidebarNewBtn.addEventListener('click', openNewRoomForm);
+  els.emptyNewBtn.addEventListener('click', openNewRoomForm);
+  els.closeNewBtn.addEventListener('click', closeNewRoomForm);
+  els.cancelNewBtn.addEventListener('click', closeNewRoomForm);
 
-  els.emptyNewBtn.addEventListener('click', () => {
-    state.showNewForm = true;
-    render();
-    els.topicInput.focus();
-  });
-
-  els.cancelNewBtn.addEventListener('click', () => {
-    state.showNewForm = false;
-    render();
-  });
-
-  els.modelSearchInput.addEventListener('focus', () => {
-    state.activeIndex = 0;
-    setDropdownOpen(true);
-  });
-
-  els.modelSearchInput.addEventListener('input', () => {
-    state.activeIndex = 0;
-    setDropdownOpen(true);
-  });
-
-  els.modelSearchInput.addEventListener('keydown', (e) => {
-    const items = getFilteredCatalog(els.modelSearchInput.value);
-    const selectable = items
-      .map((item, idx) => (!item.added ? idx : -1))
-      .filter((idx) => idx >= 0);
-
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      if (!state.dropdownOpen) {
-        setDropdownOpen(true);
-        return;
-      }
-      if (selectable.length === 0) return;
-      const pos = selectable.indexOf(state.activeIndex);
-      state.activeIndex = selectable[(pos + 1) % selectable.length];
-      renderModelDropdown();
-      els.modelDropdown.querySelector('.cr-dropdown-item.is-active')?.scrollIntoView({ block: 'nearest' });
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      if (selectable.length === 0) return;
-      const pos = selectable.indexOf(state.activeIndex);
-      state.activeIndex = selectable[(pos - 1 + selectable.length) % selectable.length];
-      renderModelDropdown();
-      els.modelDropdown.querySelector('.cr-dropdown-item.is-active')?.scrollIntoView({ block: 'nearest' });
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
-      if (!state.dropdownOpen) {
-        setDropdownOpen(true);
-        return;
-      }
-      const chosen = items[state.activeIndex] || items[selectable[0]];
-      if (chosen && !chosen.added) {
-        addDraftSeat(chosen.modelId, chosen.isCustom ? labelFromModelId(chosen.modelId) : chosen.label);
-      }
-    } else if (e.key === 'Escape') {
-      if (state.dropdownOpen) {
-        e.preventDefault();
-        setDropdownOpen(false);
-      }
-    }
-  });
-
-  document.addEventListener('mousedown', (e) => {
-    if (state.dropdownOpen && !els.modelCombobox.contains(e.target)) {
-      setDropdownOpen(false);
-    }
+  els.expandRailBtn.addEventListener('click', () => {
+    rpc('openRailPage').catch(() => {});
   });
 
   els.roomSelect.addEventListener('change', () => {
     state.selectedRoomId = els.roomSelect.value || null;
-    renderRoomView();
+    state.showNewForm = false;
+    renderAll();
+  });
+
+  els.roomFilterInput.addEventListener('input', () => {
+    state.roomFilter = els.roomFilterInput.value;
+    renderRoomLists();
+  });
+
+  els.modeSelector.addEventListener('click', (e) => {
+    const btn = e.target.closest('.cr-mode-btn');
+    if (!btn) return;
+    state.draftMode = btn.dataset.mode || 'decision';
+    updateModeUI();
+  });
+
+  els.accessSelector.addEventListener('click', (e) => {
+    const btn = e.target.closest('.cr-access-btn');
+    if (!btn) return;
+    state.draftAccess = btn.dataset.access || 'text-only';
+    updateAccessUI();
+  });
+
+  els.modelSearchInput.addEventListener('focus', renderModelDropdown);
+  els.modelSearchInput.addEventListener('input', () => {
+    state.ddActiveIdx = 0;
+    renderModelDropdown();
+  });
+  els.modelSearchInput.addEventListener('blur', () => {
+    setTimeout(closeModelDropdown, 150);
+  });
+  els.modelSearchInput.addEventListener('keydown', (e) => {
+    if (els.modelDropdown.hidden) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        renderModelDropdown();
+      }
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (state.ddItems.length > 0) {
+        state.ddActiveIdx = (state.ddActiveIdx + 1) % state.ddItems.length;
+        renderModelDropdown();
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (state.ddItems.length > 0) {
+        state.ddActiveIdx = (state.ddActiveIdx - 1 + state.ddItems.length) % state.ddItems.length;
+        renderModelDropdown();
+      }
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const item = state.ddItems[state.ddActiveIdx];
+      if (item && !item.selected && state.draftSeats.length < state.maxSeats) {
+        addDraftSeat(item.modelId, item.custom ? labelFromId(item.modelId) : item.label);
+      }
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      closeModelDropdown();
+    }
   });
 
   els.newRoomForm.addEventListener('submit', async (e) => {
@@ -538,61 +1118,83 @@
     const topic = els.topicInput.value.trim();
     if (!topic) return;
     if (state.draftSeats.length === 0) {
-      showError('Select at least one model seat.');
+      showError('Add at least one model seat.');
       return;
     }
-    const maxRounds = Number(els.maxRoundsInput.value) || 3;
 
+    els.createSubmitBtn.disabled = true;
     try {
-      const res = await api.rpc('createRoom', {
+      const autoRun = els.autoRunInput.checked;
+      const res = await rpc('createRoom', {
         topic,
+        mode: state.draftMode,
+        options: state.draftMode === 'decision' ? els.optionsInput.value : undefined,
         seats: state.draftSeats,
-        maxRounds,
-        anonymous: Boolean(els.anonymousInput?.checked),
+        accessMode: state.draftAccess,
+        sharedContext: els.contextPreviewInput.value,
+        autoRun,
+        startNow: autoRun,
+        anonymous: els.anonymousInput.checked,
+        maxRounds: Number(els.maxRoundsInput.value) || 3,
+        workspaceId: ctx.workspaceId,
       });
-      els.topicInput.value = '';
-      state.showNewForm = false;
-      if (Array.isArray(res?.catalog)) {
-        state.catalog = res.catalog;
-      }
-      if (res?.room) {
-        upsertRoom(res.room);
+      if (res && res.room) {
+        state.rooms = [res.room, ...state.rooms.filter((r) => r.id !== res.room.id)];
         state.selectedRoomId = res.room.id;
       }
-      render();
+      state.showNewForm = false;
+      renderAll();
     } catch (err) {
       showError(err?.message || String(err));
+    } finally {
+      els.createSubmitBtn.disabled = false;
     }
   });
 
-  els.steerForm.addEventListener('submit', async (e) => {
+  els.transcript.addEventListener('scroll', () => {
+    const dist = els.transcript.scrollHeight - (els.transcript.scrollTop + els.transcript.clientHeight);
+    if (dist < 40 && state.unseenReplies) {
+      state.unseenReplies = false;
+      els.newRepliesBtn.hidden = true;
+    }
+  });
+
+  els.newRepliesBtn.addEventListener('click', () => {
+    els.transcript.scrollTo({ top: els.transcript.scrollHeight, behavior: 'smooth' });
+    state.unseenReplies = false;
+    els.newRepliesBtn.hidden = true;
+  });
+
+  els.messageInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      els.postForm.requestSubmit();
+    }
+  });
+
+  els.postForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const room = getSelectedRoom();
-    const text = els.steerInput.value.trim();
+    const text = els.messageInput.value.trim();
     if (!room || !text) return;
     showError('');
+    els.postBtn.disabled = true;
     try {
-      const res = await api.rpc('postMessage', {
-        roomId: room.id,
-        message: text,
-        sender: 'You',
-      });
-      els.steerInput.value = '';
-      if (res?.room) upsertRoom(res.room);
-      render();
+      await rpc('postMessage', { roomId: room.id, message: text, sender: 'You' });
+      els.messageInput.value = '';
     } catch (err) {
       showError(err?.message || String(err));
+    } finally {
+      els.postBtn.disabled = false;
     }
   });
 
-  els.stopRoundBtn.addEventListener('click', async () => {
+  els.autoRunBtn.addEventListener('click', async () => {
     const room = getSelectedRoom();
     if (!room) return;
     showError('');
     try {
-      const res = await api.rpc('stopRoom', { roomId: room.id });
-      if (res?.room) upsertRoom(res.room);
-      render();
+      await rpc('runAuto', { roomId: room.id, workspaceId: ctx.workspaceId });
     } catch (err) {
       showError(err?.message || String(err));
     }
@@ -603,28 +1205,17 @@
     if (!room) return;
     showError('');
     try {
-      const res = await api.rpc('runRound', {
-        roomId: room.id,
-        workspaceId: api.context?.workspaceId,
-        workspacePath: api.context?.workspacePath,
-      });
-      if (res?.room) upsertRoom(res.room);
-      render();
+      await rpc('runRound', { roomId: room.id, workspaceId: ctx.workspaceId });
     } catch (err) {
       showError(err?.message || String(err));
     }
   });
 
-  els.draftBtn.addEventListener('click', async () => {
+  els.stopBtn.addEventListener('click', async () => {
     const room = getSelectedRoom();
     if (!room) return;
-    showError('');
     try {
-      await api.rpc('draftPlan', {
-        roomId: room.id,
-        threadId: api.context?.threadId,
-        workspaceId: api.context?.workspaceId,
-      });
+      await rpc('stopRoom', { roomId: room.id });
     } catch (err) {
       showError(err?.message || String(err));
     }
@@ -635,10 +1226,11 @@
     if (!room) return;
     showError('');
     try {
-      const method = room.status === 'open' ? 'closeRoom' : 'reopenRoom';
-      const res = await api.rpc(method, { roomId: room.id });
-      if (res?.room) upsertRoom(res.room);
-      render();
+      if (room.status === 'closed') {
+        await rpc('reopenRoom', { roomId: room.id });
+      } else {
+        await rpc('closeRoom', { roomId: room.id });
+      }
     } catch (err) {
       showError(err?.message || String(err));
     }
@@ -649,29 +1241,30 @@
     if (!room) return;
     showError('');
     try {
-      await api.rpc('deleteRoom', { roomId: room.id });
-      state.rooms = state.rooms.filter((r) => r.id !== room.id);
-      state.selectedRoomId = state.rooms[0]?.id || null;
-      render();
+      await rpc('deleteRoom', { roomId: room.id });
     } catch (err) {
       showError(err?.message || String(err));
     }
   });
 
-  api.onEvent((event, data) => {
-    if (event === 'room:updated' && data?.room) {
-      upsertRoom(data.room);
-      render();
-    } else if (event === 'room:deleted' && data?.roomId) {
-      state.rooms = state.rooms.filter((r) => r.id !== data.roomId);
-      if (state.selectedRoomId === data.roomId) {
-        state.selectedRoomId = state.rooms[0]?.id || null;
+  // Live host events
+  if (mod && typeof mod.onEvent === 'function') {
+    mod.onEvent((event, data) => {
+      if (event === 'room:updated' && data && data.room) {
+        const idx = state.rooms.findIndex((r) => r.id === data.room.id);
+        if (idx >= 0) state.rooms[idx] = data.room;
+        else state.rooms.unshift(data.room);
+        state.rooms.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+        renderAll();
+      } else if (event === 'room:deleted' && data && data.roomId) {
+        state.rooms = state.rooms.filter((r) => r.id !== data.roomId);
+        if (state.selectedRoomId === data.roomId) {
+          state.selectedRoomId = state.rooms[0]?.id || null;
+        }
+        renderAll();
       }
-      render();
-    } else if (event === 'room:error' && data?.error) {
-      showError(data.error);
-    }
-  });
+    });
+  }
 
-  void refreshState();
+  refreshState();
 })();

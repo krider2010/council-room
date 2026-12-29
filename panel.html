@@ -7,133 +7,316 @@
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <div class="cr-app">
-      <header class="cr-header">
-        <div class="cr-room-bar">
-          <select id="roomSelect" class="werk-select cr-room-select" aria-label="Select room"></select>
-          <button id="toggleNewBtn" type="button" class="werk-btn werk-btn-primary">
-            <werk-icon name="plus" size="14"></werk-icon>
+    <div class="cr-shell">
+      <!-- Wide-mode left sidebar (Rail page) -->
+      <aside class="cr-sidebar" id="roomSidebar" aria-label="Council rooms">
+        <div class="cr-sidebar-head">
+          <div class="cr-brand">
+            <werk-icon name="message-square" size="16"></werk-icon>
+            <span>Council Room</span>
+          </div>
+          <button id="sidebarNewBtn" type="button" class="werk-btn werk-btn-primary cr-btn-sm">
+            <werk-icon name="plus" size="13"></werk-icon>
             <span>New</span>
           </button>
         </div>
-      </header>
+        <div class="cr-sidebar-search">
+          <input
+            id="roomFilterInput"
+            type="text"
+            class="werk-input cr-input-sm"
+            placeholder="Filter rooms…"
+            autocomplete="off"
+          />
+        </div>
+        <div id="roomList" class="cr-room-list"></div>
+      </aside>
 
-      <section id="newRoomCard" class="werk-card cr-new-card" hidden>
-        <div class="cr-card-title">New Council Room</div>
-        <form id="newRoomForm" class="cr-form">
-          <label class="cr-field">
-            <span class="cr-label">Topic or idea</span>
-            <input
-              id="topicInput"
-              type="text"
-              class="werk-input"
-              placeholder="e.g. How should we position our new pricing tier?"
-              required
-            />
-          </label>
+      <!-- Main column -->
+      <div class="cr-main-col">
+        <!-- Compact top bar (Sidebar panel) -->
+        <header class="cr-header">
+          <div class="cr-room-bar">
+            <select id="roomSelect" class="werk-select cr-room-select" aria-label="Select room"></select>
+            <button id="toggleNewBtn" type="button" class="werk-btn werk-btn-primary cr-btn-sm">
+              <werk-icon name="plus" size="14"></werk-icon>
+              <span>New</span>
+            </button>
+            <button
+              id="expandRailBtn"
+              type="button"
+              class="werk-btn werk-btn-ghost cr-icon-btn"
+              title="Open full-page Council Room"
+              aria-label="Open full-page Council Room"
+            >
+              <werk-icon name="external-link" size="14"></werk-icon>
+            </button>
+          </div>
+        </header>
 
-          <div class="cr-field">
-            <div class="cr-label-row">
-              <span class="cr-label">Model seats</span>
-              <span id="seatCount" class="cr-seat-count">0/6</span>
-            </div>
-            <div id="seatList" class="cr-seat-list"></div>
+        <div id="errorBanner" class="cr-error-banner" hidden></div>
 
-            <div class="cr-combobox" id="modelCombobox">
-              <div class="cr-search-wrap">
-                <werk-icon name="search" size="13" class="cr-search-icon"></werk-icon>
-                <input
-                  id="modelSearchInput"
-                  type="text"
-                  class="werk-input cr-search-input"
-                  placeholder="Search models (Fable, Grok, DeepSeek…)"
-                  autocomplete="off"
-                  role="combobox"
-                  aria-expanded="false"
-                  aria-controls="modelDropdown"
-                />
-              </div>
-              <div id="modelDropdown" class="cr-dropdown" role="listbox" hidden></div>
-            </div>
+        <!-- New Room Form -->
+        <section id="newRoomCard" class="werk-card cr-new-card" hidden>
+          <div class="cr-card-head">
+            <div class="cr-card-title">New Council Room</div>
+            <button id="closeNewBtn" type="button" class="werk-btn werk-btn-ghost cr-icon-btn" aria-label="Close">
+              <werk-icon name="x" size="14"></werk-icon>
+            </button>
           </div>
 
-          <label class="cr-toggle-row" title="Models see each other as Seat A, Seat B, etc. You still see real model names.">
-            <input id="anonymousInput" type="checkbox" />
-            <span>Anonymous seats <small class="cr-muted">(hide model names from each other)</small></span>
-          </label>
-
-          <div class="cr-form-footer">
-            <label class="cr-rounds-inline" title="Maximum discussion rounds">
-              <span class="cr-label">Rounds</span>
-              <input id="maxRoundsInput" type="number" min="1" max="10" value="3" class="werk-input cr-rounds-input" />
+          <form id="newRoomForm" class="cr-form">
+            <label class="cr-field">
+              <span class="cr-label">Question, topic, or decision</span>
+              <input
+                id="topicInput"
+                type="text"
+                class="werk-input"
+                placeholder="e.g. Should we launch usage-based pricing or keep flat tiers?"
+                required
+              />
             </label>
-            <div class="cr-form-actions">
-              <button id="cancelNewBtn" type="button" class="werk-btn werk-btn-ghost">Cancel</button>
-              <button type="submit" class="werk-btn werk-btn-primary">Create</button>
+
+            <div class="cr-field">
+              <span class="cr-label">Outcome mode</span>
+              <div class="cr-mode-grid" id="modeSelector" role="radiogroup" aria-label="Outcome mode">
+                <button type="button" class="cr-mode-btn is-active" data-mode="decision">
+                  <span class="cr-mode-name">Decision</span>
+                  <span class="cr-mode-hint">Vote + conditions</span>
+                </button>
+                <button type="button" class="cr-mode-btn" data-mode="stress-test">
+                  <span class="cr-mode-name">Stress-test</span>
+                  <span class="cr-mode-hint">Proceed / Block</span>
+                </button>
+                <button type="button" class="cr-mode-btn" data-mode="ideas">
+                  <span class="cr-mode-name">Ideas</span>
+                  <span class="cr-mode-hint">Divergent options</span>
+                </button>
+                <button type="button" class="cr-mode-btn" data-mode="open">
+                  <span class="cr-mode-name">Open</span>
+                  <span class="cr-mode-hint">Freeform debate</span>
+                </button>
+              </div>
             </div>
-          </div>
-        </form>
-      </section>
 
-      <div id="errorBanner" class="cr-error-banner" hidden></div>
+            <label class="cr-field" id="optionsField">
+              <span class="cr-label">Options to vote on <small class="cr-muted">(optional, comma-separated)</small></span>
+              <input
+                id="optionsInput"
+                type="text"
+                class="werk-input"
+                placeholder="e.g. Usage-based, Flat tiers, Hybrid"
+              />
+            </label>
 
-      <main id="roomView" class="cr-main" hidden>
-        <div class="werk-card cr-room-meta">
-          <div class="cr-room-meta-top">
-            <h2 id="roomTopic" class="cr-topic"></h2>
-            <span id="roomStatusBadge" class="werk-badge"></span>
+            <div class="cr-field">
+              <div class="cr-label-row">
+                <span class="cr-label">Model seats</span>
+                <span id="seatCount" class="cr-seat-count">0/6</span>
+              </div>
+              <div id="seatList" class="cr-seat-list"></div>
+
+              <div class="cr-combobox" id="modelCombobox">
+                <div class="cr-search-wrap">
+                  <werk-icon name="search" size="13" class="cr-search-icon"></werk-icon>
+                  <input
+                    id="modelSearchInput"
+                    type="text"
+                    class="werk-input cr-search-input"
+                    placeholder="Search models (Fable, Grok, DeepSeek…)"
+                    autocomplete="off"
+                    role="combobox"
+                    aria-expanded="false"
+                    aria-controls="modelDropdown"
+                  />
+                </div>
+                <div id="modelDropdown" class="cr-dropdown" role="listbox" hidden></div>
+              </div>
+            </div>
+
+            <!-- Stage 1: Seat Access & Editable Context Preview -->
+            <div class="cr-field">
+              <span class="cr-label">Seat access</span>
+              <div class="cr-access-row" id="accessSelector">
+                <button type="button" class="cr-access-btn is-active" data-access="text-only">
+                  <werk-icon name="lock" size="13"></werk-icon>
+                  <span>Text-only (default)</span>
+                </button>
+                <button type="button" class="cr-access-btn" data-access="workspace">
+                  <werk-icon name="folder" size="13"></werk-icon>
+                  <span>Workspace (read-only prompt)</span>
+                </button>
+              </div>
+              <div id="accessDisclosure" class="cr-disclosure" hidden>
+                Workspace mode attaches this folder to model threads with a prompt-level read-only instruction (Werk does not hard-enforce read-only on mod threads yet).
+              </div>
+            </div>
+
+            <div class="cr-field">
+              <div class="cr-label-row">
+                <span class="cr-label">Shared context preview <small class="cr-muted">(editable before sending)</small></span>
+                <div id="providerBadges" class="cr-provider-badges"></div>
+              </div>
+              <textarea
+                id="contextPreviewInput"
+                class="werk-textarea cr-context-textarea"
+                rows="3"
+                placeholder="Optional context, constraints, or background shared with all seated providers…"
+              ></textarea>
+              <div id="contextMeta" class="cr-context-meta"></div>
+            </div>
+
+            <div class="cr-toggles">
+              <label class="cr-toggle-row" title="Automatically run rounds until convergence, unresolved conditions, stable disagreement, or max rounds.">
+                <input id="autoRunInput" type="checkbox" checked />
+                <span>Auto-run rounds <small class="cr-muted">(stops on convergence or stable split)</small></span>
+              </label>
+              <label class="cr-toggle-row" title="Models see each other as Seat A, Seat B, etc. You still see real model names.">
+                <input id="anonymousInput" type="checkbox" />
+                <span>Anonymous seats <small class="cr-muted">(hide model names from each other)</small></span>
+              </label>
+            </div>
+
+            <div class="cr-form-footer">
+              <label class="cr-rounds-inline" title="Maximum deliberation rounds">
+                <span class="cr-label">Max rounds</span>
+                <input id="maxRoundsInput" type="number" min="1" max="10" value="3" class="werk-input cr-rounds-input" />
+              </label>
+              <div class="cr-form-actions">
+                <button id="cancelNewBtn" type="button" class="werk-btn werk-btn-ghost">Cancel</button>
+                <button id="createSubmitBtn" type="submit" class="werk-btn werk-btn-primary">Start Council</button>
+              </div>
+            </div>
+          </form>
+        </section>
+
+        <!-- Active Room View -->
+        <main id="roomView" class="cr-room-view" hidden>
+          <div class="cr-room-workspace">
+            <!-- Center transcript column -->
+            <div class="cr-center-col">
+              <div class="werk-card cr-room-meta">
+                <div class="cr-room-meta-top">
+                  <h2 id="roomTopic" class="cr-topic"></h2>
+                  <div class="cr-meta-badges">
+                    <span id="roomModeBadge" class="werk-badge cr-badge-neutral"></span>
+                    <span id="roomAccessBadge" class="werk-badge cr-badge-neutral"></span>
+                    <span id="roomStatusBadge" class="werk-badge"></span>
+                  </div>
+                </div>
+                <div class="cr-room-meta-sub">
+                  <span id="roomRoundInfo"></span>
+                  <div id="roomSeatsRow" class="cr-seats-pills"></div>
+                </div>
+                <div id="runningBar" class="cr-running-bar" hidden>
+                  <span class="cr-spinner"></span>
+                  <span id="runningText">Running round…</span>
+                </div>
+              </div>
+
+              <!-- Compact-mode Decision Card mount (shown < 760px) -->
+              <div id="compactDecisionHost" class="cr-compact-decision-host"></div>
+
+              <div class="cr-transcript-wrap">
+                <div id="transcript" class="cr-transcript"></div>
+                <button id="newRepliesBtn" type="button" class="werk-btn werk-btn-primary cr-new-replies-btn" hidden>
+                  <werk-icon name="arrow-down" size="13"></werk-icon>
+                  <span>New replies</span>
+                </button>
+              </div>
+
+              <footer class="cr-footer">
+                <form id="postForm" class="cr-composer">
+                  <textarea
+                    id="messageInput"
+                    class="werk-textarea cr-message-input"
+                    rows="2"
+                    placeholder="Steer the council, add constraints, or resolve a condition… (Enter to post)"
+                  ></textarea>
+                  <button id="postBtn" type="submit" class="werk-btn werk-btn-ghost cr-post-btn" title="Post message">
+                    <werk-icon name="send" size="14"></werk-icon>
+                  </button>
+                </form>
+
+                <div class="cr-actions">
+                  <button id="autoRunBtn" type="button" class="werk-btn werk-btn-primary">
+                    <werk-icon name="play" size="14"></werk-icon>
+                    <span>Auto-run</span>
+                  </button>
+                  <button id="runRoundBtn" type="button" class="werk-btn werk-btn-ghost">
+                    <werk-icon name="play" size="14"></werk-icon>
+                    <span>1 Round</span>
+                  </button>
+                  <button id="stopBtn" type="button" class="werk-btn werk-btn-danger" hidden>
+                    <werk-icon name="square" size="13"></werk-icon>
+                    <span>Stop</span>
+                  </button>
+                  <button id="closeBtn" type="button" class="werk-btn werk-btn-ghost">Close</button>
+                  <button id="deleteBtn" type="button" class="werk-btn werk-btn-danger cr-icon-btn" title="Delete room" aria-label="Delete room">
+                    <werk-icon name="trash-2" size="14"></werk-icon>
+                  </button>
+                </div>
+              </footer>
+            </div>
+
+            <!-- Wide-mode right Decision Card column (>= 760px) -->
+            <aside class="cr-decision-col" id="wideDecisionHost" aria-label="Council Decision Card"></aside>
           </div>
-          <div class="cr-room-meta-sub">
-            <span id="roomRoundInfo" class="cr-muted"></span>
-            <span id="roomSeats" class="cr-participants"></span>
+        </main>
+
+        <!-- Empty State -->
+        <section id="emptyState" class="werk-empty cr-empty" hidden>
+          <werk-icon name="message-square" size="28"></werk-icon>
+          <div class="cr-empty-title">No Council Rooms yet</div>
+          <p class="cr-empty-desc">
+            Pick models in Werk, choose an outcome mode, and let them challenge each other with structured positions and conditions.
+          </p>
+          <button id="emptyNewBtn" type="button" class="werk-btn werk-btn-primary">
+            Start First Council
+          </button>
+        </section>
+      </div>
+    </div>
+
+    <!-- Reusable Decision Card template rendered by app.js -->
+    <template id="decisionCardTpl">
+      <section class="werk-card cr-decision-card">
+        <div class="cr-dc-head">
+          <div class="cr-dc-title-row">
+            <werk-icon name="check-circle" size="14"></werk-icon>
+            <span class="cr-dc-title">Decision Card</span>
           </div>
+          <span class="werk-badge cr-dc-state"></span>
+        </div>
+        <div class="cr-dc-detail"></div>
+
+        <div class="cr-dc-section cr-dc-tally-sec" hidden>
+          <div class="cr-dc-sec-title">Positions</div>
+          <div class="cr-dc-tally"></div>
         </div>
 
-        <div id="transcript" class="cr-transcript" aria-live="polite"></div>
+        <div class="cr-dc-section cr-dc-cond-sec" hidden>
+          <div class="cr-dc-sec-title">Conditions &amp; Blockers</div>
+          <div class="cr-dc-conditions"></div>
+        </div>
 
-        <footer class="cr-footer">
-          <form id="steerForm" class="cr-steer-form">
-            <textarea
-              id="steerInput"
-              class="werk-textarea cr-steer-input"
-              rows="2"
-              placeholder="Steer the discussion or add context..."
-            ></textarea>
-            <button id="postBtn" type="submit" class="werk-btn">Post</button>
-          </form>
+        <div class="cr-dc-section cr-dc-shift-sec" hidden>
+          <div class="cr-dc-sec-title">Position Shifts</div>
+          <div class="cr-dc-shifts"></div>
+        </div>
 
-          <div class="cr-actions">
-            <button id="runRoundBtn" type="button" class="werk-btn werk-btn-primary">
-              <werk-icon name="play" size="14"></werk-icon>
-              <span>Run Round</span>
-            </button>
-            <button id="stopRoundBtn" type="button" class="werk-btn werk-btn-danger" hidden>
-              <werk-icon name="square" size="13"></werk-icon>
-              <span>Stop</span>
-            </button>
-            <button id="draftBtn" type="button" class="werk-btn">
-              <werk-icon name="file-text" size="14"></werk-icon>
-              <span>Synthesize</span>
-            </button>
-            <button id="closeBtn" type="button" class="werk-btn werk-btn-ghost">Close</button>
-            <button id="deleteBtn" type="button" class="werk-btn werk-btn-danger" title="Delete room">
-              <werk-icon name="trash-2" size="14"></werk-icon>
-            </button>
-          </div>
-        </footer>
-      </main>
-
-      <section id="emptyState" class="werk-empty cr-empty" hidden>
-        <werk-icon name="messages-square" size="28"></werk-icon>
-        <div class="cr-empty-title">No Council Rooms yet</div>
-        <p class="cr-empty-desc">
-          Pick any models in Werk and let them challenge each other on a product idea, strategy, or design.
-        </p>
-        <button id="emptyNewBtn" type="button" class="werk-btn werk-btn-primary">
-          Start First Room
-        </button>
+        <div class="cr-dc-actions">
+          <button type="button" class="werk-btn werk-btn-ghost cr-btn-sm cr-dc-copy-btn">
+            <werk-icon name="copy" size="13"></werk-icon>
+            <span>Copy Markdown</span>
+          </button>
+          <button type="button" class="werk-btn werk-btn-ghost cr-btn-sm cr-dc-synth-btn">
+            <werk-icon name="sparkles" size="13"></werk-icon>
+            <span>Synthesize Brief</span>
+          </button>
+        </div>
       </section>
-    </div>
+    </template>
 
     <script src="app.js"></script>
   </body>
