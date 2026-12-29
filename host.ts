@@ -1,25 +1,17 @@
-import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 
-const execFileAsync = promisify(execFile);
-
-type ParticipantId = 'openrouter' | 'claude' | 'codex';
-type BackendMode = 'werk' | 'cli';
-
-interface ParticipantMeta {
-  id: ParticipantId;
+interface Seat {
+  id: string;
   label: string;
-  role: string;
-  instructions: string;
+  modelId: string;
 }
 
 interface RoomMessage {
   id: string;
   sender: string;
-  role: string;
+  modelId?: string;
   text: string;
   at: number;
   agreed?: boolean;
@@ -32,45 +24,29 @@ interface Room {
   status: 'open' | 'closed';
   round: number;
   maxRounds: number;
-  backend: BackendMode;
-  participants: ParticipantId[];
-  participantThreads?: Partial<Record<ParticipantId, string>>;
+  seats: Seat[];
+  seatThreads: Record<string, string>;
   messages: RoomMessage[];
   createdAt: number;
   updatedAt: number;
   running?: boolean;
 }
 
-const PARTICIPANTS: Record<ParticipantId, ParticipantMeta> = {
-  openrouter: {
-    id: 'openrouter',
-    label: 'OpenRouter',
-    role: 'Architect',
-    instructions:
-      'Evaluate system architecture, boundaries, trade-offs, and long-term maintainability. Propose clear structural choices.',
-  },
-  claude: {
-    id: 'claude',
-    label: 'Claude CLI',
-    role: 'Pragmatic Critic',
-    instructions:
-      'Focus on implementation feasibility, developer ergonomics, edge cases, and concrete next steps in the current workspace.',
-  },
-  codex: {
-    id: 'codex',
-    label: 'Codex CLI',
-    role: "Devil's Advocate",
-    instructions:
-      'Challenge hidden assumptions, surface failure modes, security/performance risks, and simpler alternatives.',
-  },
-};
+const PRESET_MODELS: Array<{ label: string; modelId: string }> = [
+  { label: 'Gemini 4 Neon', modelId: 'openrouter/google/gemini-4-neon' },
+  { label: 'Claude Sonnet 5.6', modelId: 'claude-subscription/claude-sonnet-5-6' },
+  { label: 'GPT-6.3 Astra', modelId: 'chatgpt-subscription/gpt-6.3-astra' },
+  { label: 'Grok 4.7', modelId: 'openrouter/x-ai/grok-4.7' },
+  { label: 'DeepSeek V4.1', modelId: 'openrouter/deepseek/deepseek-v4.1-flash' },
+  { label: 'Claude Opus 5.6', modelId: 'claude-subscription/claude-opus-5-6' },
+];
 
-const VALID_PARTICIPANTS: ParticipantId[] = ['openrouter', 'claude', 'codex'];
+const DEFAULT_MODELS_CSV =
+  'openrouter/google/gemini-4-neon, claude-subscription/claude-sonnet-5-6, chatgpt-subscription/gpt-6.3-astra';
+
 const STORAGE_KEY = 'rooms';
-const CLI_TIMEOUT_MS = 120_000;
-const OPENROUTER_TIMEOUT_MS = 90_000;
 const WERK_TURN_TIMEOUT_MS = 180_000;
-const MAX_BUFFER_BYTES = 4 * 1024 * 1024;
+const MAX_SEATS = 6;
 
 let stopped = false;
 const inFlightRooms = new Set<string>();
@@ -80,8 +56,61 @@ function makeId(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(4).toString('hex')}`;
 }
 
-function normalizeBackend(input: unknown, fallback: BackendMode = 'werk'): BackendMode {
-  return input === 'cli' || input === 'werk' ? input : fallback;
+function labelFromModelId(modelId: string): string {
+  const known = PRESET_MODELS.find((p) => p.modelId === modelId);
+  if (known) return known.label;
+  const last = String(modelId || '').split('/').pop() || modelId;
+  return last
+    .replace(/[-_]+/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase())
+    .trim() || modelId;
+}
+
+function parseDefaultModels(csv: string): Seat[] {
+  const parts = String(csv || DEFAULT_MODELS_CSV)
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const unique = Array.from(new Set(parts)).slice(0, MAX_SEATS);
+  const list = unique.length > 0 ? unique : DEFAULT_MODELS_CSV.split(',').map((s) => s.trim());
+  return list.map((modelId) => ({
+    id: makeId('seat'),
+    label: labelFromModelId(modelId),
+    modelId,
+  }));
+}
+
+function normalizeSeats(input: unknown, fallbackCsv: string): Seat[] {
+  if (!Array.isArray(input) || input.length === 0) {
+    return parseDefaultModels(fallbackCsv);
+  }
+  const seen = new Set<string>();
+  const seats: Seat[] = [];
+  for (const item of input) {
+    if (seats.length >= MAX_SEATS) break;
+    let modelId = '';
+    let label = '';
+    if (typeof item === 'string') {
+      modelId = item.trim();
+    } else if (item && typeof item === 'object') {
+      modelId = String((item as any).modelId || (item as any).model || '').trim();
+      label = String((item as any).label || '').trim();
+    }
+    if (!modelId || seen.has(modelId)) continue;
+    seen.add(modelId);
+    seats.push({
+      id: makeId('seat'),
+      label: label || labelFromModelId(modelId),
+      modelId,
+    });
+  }
+  return seats.length > 0 ? seats : parseDefaultModels(fallbackCsv);
+}
+
+function clampRounds(val: unknown, fallback: number): number {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n < 1) return Math.max(1, Math.min(10, Math.round(fallback || 3)));
+  return Math.max(1, Math.min(10, Math.round(n)));
 }
 
 function extractLastAssistantText(events: unknown): string {
@@ -107,49 +136,13 @@ function extractLastAssistantText(events: unknown): string {
   return '';
 }
 
-function normalizeParticipants(input: unknown): ParticipantId[] {
-  if (!Array.isArray(input) || input.length === 0) {
-    return [...VALID_PARTICIPANTS];
-  }
-  const filtered = input.filter((p): p is ParticipantId =>
-    typeof p === 'string' && (VALID_PARTICIPANTS as string[]).includes(p)
-  );
-  return filtered.length > 0 ? Array.from(new Set(filtered)) : [...VALID_PARTICIPANTS];
-}
-
-function clampRounds(val: unknown, fallback: number): number {
-  const n = Number(val);
-  if (!Number.isFinite(n) || n < 1) return Math.max(1, Math.min(10, Math.round(fallback || 3)));
-  return Math.max(1, Math.min(10, Math.round(n)));
-}
-
-async function isBinaryAvailable(bin: string): Promise<boolean> {
-  if (!bin || typeof bin !== 'string') return false;
-  try {
-    await execFileAsync(bin, ['--version'], { timeout: 3000, maxBuffer: 512 * 1024 });
-    return true;
-  } catch (err: any) {
-    // If binary exists but exits non-zero on --version, ENOENT/EACCES won't be set
-    if (err && (err.code === 'ENOENT' || err.code === 'EACCES')) {
-      return false;
-    }
-    return false;
-  }
-}
-
 export default {
   async onStart(ctx: any) {
     stopped = false;
     inFlightRooms.clear();
 
     const getSettings = () => ({
-      defaultBackend: normalizeBackend(ctx.settings.get('defaultBackend'), 'werk'),
-      werkOpenrouterModel: String(ctx.settings.get('werkOpenrouterModel') || 'openrouter/google/gemini-4-neon'),
-      werkClaudeModel: String(ctx.settings.get('werkClaudeModel') || 'claude-subscription/claude-sonnet-5-6'),
-      werkCodexModel: String(ctx.settings.get('werkCodexModel') || 'chatgpt-subscription/gpt-6.3-astra'),
-      openrouterModel: String(ctx.settings.get('openrouterModel') || 'anthropic/claude-sonnet-4'),
-      claudeBin: String(ctx.settings.get('claudeBin') || 'claude'),
-      codexBin: String(ctx.settings.get('codexBin') || 'codex'),
+      defaultModels: String(ctx.settings.get('defaultModels') || DEFAULT_MODELS_CSV),
       maxRounds: clampRounds(ctx.settings.get('maxRounds'), 3),
       preferencesFile: String(ctx.settings.get('preferencesFile') || 'PREFERENCES.md'),
     });
@@ -164,17 +157,31 @@ export default {
       ctx.storage.set(STORAGE_KEY, rooms);
     };
 
+    const normalizeRoom = (r: any): Room => ({
+      id: r.id,
+      topic: r.topic || 'Untitled',
+      status: r.status === 'closed' ? 'closed' : 'open',
+      round: Number(r.round || 0),
+      maxRounds: clampRounds(r.maxRounds, 3),
+      seats: Array.isArray(r.seats) ? r.seats : parseDefaultModels(getSettings().defaultModels),
+      seatThreads: r.seatThreads && typeof r.seatThreads === 'object' ? r.seatThreads : {},
+      messages: Array.isArray(r.messages) ? r.messages : [],
+      createdAt: Number(r.createdAt || Date.now()),
+      updatedAt: Number(r.updatedAt || Date.now()),
+      running: inFlightRooms.has(r.id),
+    });
+
     const listRoomsSorted = (): Room[] => {
       const rooms = loadRooms();
       return Object.values(rooms)
-        .map((r) => ({ ...r, running: inFlightRooms.has(r.id) }))
+        .map(normalizeRoom)
         .sort((a, b) => b.updatedAt - a.updatedAt);
     };
 
     const getRoom = (roomId: string): Room | null => {
       const rooms = loadRooms();
       const room = rooms[roomId];
-      return room ? { ...room, running: inFlightRooms.has(room.id) } : null;
+      return room ? normalizeRoom(room) : null;
     };
 
     const saveRoom = (room: Room): Room => {
@@ -221,164 +228,50 @@ export default {
       }
     };
 
-    const buildPrompt = (room: Room, participantId: ParticipantId, prefs: string): string => {
-      const meta = PARTICIPANTS[participantId];
+    const buildPrompt = (room: Room, seat: Seat, prefs: string): string => {
+      const others = room.seats
+        .filter((s) => s.id !== seat.id)
+        .map((s) => s.label)
+        .join(', ');
+
       const transcript =
         room.messages.length === 0
           ? '(No messages yet. You are opening the discussion.)'
           : room.messages
-              .map((m) => `[${m.sender} | ${m.role}${m.agreed ? ' | AGREE' : ''}]:\n${m.text}`)
+              .map((m) => `[${m.sender}${m.agreed ? ' | AGREE' : ''}]:\n${m.text}`)
               .join('\n\n---\n\n');
 
       const sections = [
-        `You are participating in a Council Room multi-model sparring session.`,
+        `Council Room discussion`,
         `Topic: ${room.topic}`,
         `Round: ${room.round} of ${room.maxRounds}`,
-        `Your persona: ${meta.label} (${meta.role})`,
-        `Role guidance: ${meta.instructions}`,
+        `You are speaking as: ${seat.label}${others ? ` (in the room with: ${others})` : ''}`,
       ];
 
       if (prefs) {
-        sections.push(`Workspace preferences (${getSettings().preferencesFile}):\n${prefs}`);
+        sections.push(`User preferences (${getSettings().preferencesFile}):\n${prefs}`);
       }
 
-      sections.push(`Shared transcript so far:\n${transcript}`);
+      sections.push(`Transcript so far:\n${transcript}`);
       sections.push(
-        `Rules:\n` +
-          `1. Respond concisely (under 250 words) with concrete reasoning or critique.\n` +
-          `2. Build directly on prior points instead of repeating them.\n` +
-          `3. If you fully agree with the emerging consensus and have no substantial objections or additions, start your reply with [AGREE] followed by a 1-2 sentence confirmation.`
+        `Guidelines:\n` +
+          `1. Respond directly to the topic and the other participants' points. Challenge weak assumptions, point out blind spots, or propose sharper alternatives.\n` +
+          `2. Keep it concise (under 250 words), direct, and free of polite filler or repetition.\n` +
+          `3. If you genuinely agree with the emerging consensus and have no substantial objection or addition, begin your reply with [AGREE] followed by a 1-2 sentence summary.`
       );
 
       return sections.join('\n\n');
     };
 
-    const callOpenRouter = async (prompt: string): Promise<{ text: string; error?: boolean }> => {
-      const apiKey = ctx.secrets.get('OPENROUTER_API_KEY');
-      if (!apiKey) {
-        return {
-          text: 'OpenRouter API key not configured. Add OPENROUTER_API_KEY in Settings → Mods → Council Room.',
-          error: true,
-        };
-      }
-      const { openrouterModel } = getSettings();
-      try {
-        const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            'Content-Type': 'application/json',
-            'X-Title': 'n8n Werk Council Room',
-          },
-          body: JSON.stringify({
-            model: openrouterModel,
-            messages: [
-              {
-                role: 'system',
-                content:
-                  'You are a concise, high-signal technical advisor in a multi-model Council Room debate.',
-              },
-              { role: 'user', content: prompt },
-            ],
-          }),
-          signal: AbortSignal.timeout(OPENROUTER_TIMEOUT_MS),
-        });
-
-        if (!res.ok) {
-          const errBody = await res.text().catch(() => '');
-          return {
-            text: `OpenRouter HTTP ${res.status}: ${errBody.slice(0, 300) || res.statusText}`,
-            error: true,
-          };
-        }
-
-        const data: any = await res.json();
-        const content = data?.choices?.[0]?.message?.content;
-        const text = typeof content === 'string' ? content.trim() : '';
-        if (!text) {
-          return { text: 'OpenRouter returned an empty response.', error: true };
-        }
-        return { text };
-      } catch (err: any) {
-        return {
-          text: `OpenRouter request failed: ${err?.message || String(err)}`,
-          error: true,
-        };
-      }
-    };
-
-    const callClaudeCli = async (
-      prompt: string,
-      cwd: string | null
-    ): Promise<{ text: string; error?: boolean }> => {
-      const { claudeBin } = getSettings();
-      try {
-        const { stdout, stderr } = await execFileAsync(
-          claudeBin,
-          ['-p', prompt, '--output-format', 'text'],
-          {
-            cwd: cwd || undefined,
-            timeout: CLI_TIMEOUT_MS,
-            maxBuffer: MAX_BUFFER_BYTES,
-          }
-        );
-        const text = String(stdout || '').trim() || String(stderr || '').trim();
-        if (!text) return { text: 'Claude CLI returned an empty response.', error: true };
-        return { text };
-      } catch (err: any) {
-        if (err?.code === 'ENOENT') {
-          return {
-            text: `Claude CLI binary ("${claudeBin}") was not found on PATH. Install Claude Code CLI or set claudeBin in Settings → Mods.`,
-            error: true,
-          };
-        }
-        const detail = String(err?.stderr || err?.message || err).trim().slice(0, 300);
-        return { text: `Claude CLI error: ${detail}`, error: true };
-      }
-    };
-
-    const callCodexCli = async (
-      prompt: string,
-      cwd: string | null
-    ): Promise<{ text: string; error?: boolean }> => {
-      const { codexBin } = getSettings();
-      try {
-        const { stdout, stderr } = await execFileAsync(codexBin, ['exec', prompt], {
-          cwd: cwd || undefined,
-          timeout: CLI_TIMEOUT_MS,
-          maxBuffer: MAX_BUFFER_BYTES,
-        });
-        const text = String(stdout || '').trim() || String(stderr || '').trim();
-        if (!text) return { text: 'Codex CLI returned an empty response.', error: true };
-        return { text };
-      } catch (err: any) {
-        if (err?.code === 'ENOENT') {
-          return {
-            text: `Codex CLI binary ("${codexBin}") was not found on PATH. Install Codex CLI or set codexBin in Settings → Mods.`,
-            error: true,
-          };
-        }
-        const detail = String(err?.stderr || err?.message || err).trim().slice(0, 300);
-        return { text: `Codex CLI error: ${detail}`, error: true };
-      }
-    };
-
-    const getWerkModelForParticipant = (participantId: ParticipantId): string => {
-      const s = getSettings();
-      if (participantId === 'openrouter') return s.werkOpenrouterModel;
-      if (participantId === 'claude') return s.werkClaudeModel;
-      return s.werkCodexModel;
-    };
-
-    const callWerkModel = async (
+    const callWerkSeat = async (
       room: Room,
-      participantId: ParticipantId,
+      seat: Seat,
       prompt: string,
       workspaceId?: string
     ): Promise<{ text: string; error?: boolean }> => {
       if (typeof ctx.threads?.create !== 'function') {
         return {
-          text: 'Werk-native threads API is unavailable. Switch this room to Local CLIs mode or check mod permissions.',
+          text: 'Werk threads API is unavailable. Check that Council Room has threads.create permission.',
           error: true,
         };
       }
@@ -390,31 +283,31 @@ export default {
             : null;
       if (!deliverFn) {
         return {
-          text: 'Thread delivery API is unavailable in this Werk version. Switch to Local CLIs mode.',
+          text: 'Thread delivery API is unavailable in this version of n8n Werk.',
           error: true,
         };
       }
 
-      const meta = PARTICIPANTS[participantId];
-      const modelId = getWerkModelForParticipant(participantId);
-
       try {
-        let threadId = room.participantThreads?.[participantId];
+        let threadId = room.seatThreads?.[seat.id];
         if (!threadId) {
           const created = await ctx.threads.create({
-            title: `Council: ${meta.label} — ${room.topic.slice(0, 48)}`,
+            title: `Council: ${seat.label} — ${room.topic.slice(0, 44)}`,
             workspaceId: workspaceId || undefined,
             groupKey: `council-room:${room.id}`,
-            modelId,
-            systemPrompt: `You are ${meta.label} (${meta.role}) in a Council Room multi-model sparring session. ${meta.instructions} Reply concisely (under 250 words) without modifying files.`,
+            modelId: seat.modelId,
+            systemPrompt:
+              `You are ${seat.label}, participating in an open multi-model Council Room discussion. ` +
+              `Think independently, challenge weak ideas or hidden assumptions from other participants, and keep replies concise (under 250 words). ` +
+              `Do not edit files during the discussion.`,
           });
           threadId = typeof created === 'string' ? created : created?.id || created?.threadId;
           if (!threadId) {
-            return { text: `Failed to create Werk thread for ${modelId}.`, error: true };
+            return { text: `Failed to create Werk thread for ${seat.modelId}.`, error: true };
           }
           const refreshed = getRoom(room.id);
           if (refreshed) {
-            refreshed.participantThreads = { ...(refreshed.participantThreads || {}), [participantId]: threadId };
+            refreshed.seatThreads = { ...(refreshed.seatThreads || {}), [seat.id]: threadId };
             saveRoom(refreshed);
           }
         }
@@ -426,7 +319,9 @@ export default {
             if (settled) return;
             settled = true;
             try { unsub?.(); } catch {}
-            reject(new Error(`Timed out waiting for Werk model (${modelId}) after ${WERK_TURN_TIMEOUT_MS / 1000}s`));
+            reject(
+              new Error(`Timed out waiting for ${seat.label} (${seat.modelId}) after ${WERK_TURN_TIMEOUT_MS / 1000}s`)
+            );
           }, WERK_TURN_TIMEOUT_MS);
 
           const finish = (err?: Error, text?: string) => {
@@ -466,36 +361,21 @@ export default {
         });
 
         if (!replyText) {
-          return { text: `Werk model (${modelId}) returned an empty response.`, error: true };
+          return { text: `${seat.label} (${seat.modelId}) returned an empty response.`, error: true };
         }
         return { text: replyText };
       } catch (err: any) {
         return {
-          text: `Werk model (${modelId}) error: ${err?.message || String(err)}`,
+          text: `${seat.label} (${seat.modelId}) error: ${err?.message || String(err)}`,
           error: true,
         };
       }
     };
 
-    const callParticipant = async (
-      room: Room,
-      participantId: ParticipantId,
-      prompt: string,
-      cwd: string | null,
-      workspaceId?: string
-    ): Promise<{ text: string; error?: boolean }> => {
-      if (room.backend === 'werk') {
-        return callWerkModel(room, participantId, prompt, workspaceId);
-      }
-      if (participantId === 'openrouter') return callOpenRouter(prompt);
-      if (participantId === 'claude') return callClaudeCli(prompt, cwd);
-      return callCodexCli(prompt, cwd);
-    };
-
     const createRoom = (input: {
       topic?: string;
-      backend?: BackendMode;
-      participants?: ParticipantId[];
+      seats?: Array<string | { label?: string; modelId: string }>;
+      models?: Array<string | { label?: string; modelId: string }>;
       maxRounds?: number;
     }): Room => {
       const topic = String(input?.topic || '').trim();
@@ -504,15 +384,15 @@ export default {
       }
       const settings = getSettings();
       const now = Date.now();
+      const seats = normalizeSeats(input?.seats ?? input?.models, settings.defaultModels);
       const room: Room = {
         id: makeId('room'),
         topic,
         status: 'open',
         round: 0,
-        backend: normalizeBackend(input?.backend, settings.defaultBackend),
         maxRounds: clampRounds(input?.maxRounds, settings.maxRounds),
-        participants: normalizeParticipants(input?.participants),
-        participantThreads: {},
+        seats,
+        seatThreads: {},
         messages: [],
         createdAt: now,
         updatedAt: now,
@@ -524,7 +404,6 @@ export default {
       roomId: string;
       message: string;
       sender?: string;
-      role?: string;
     }): { room: Room; message: RoomMessage } => {
       const room = getRoom(input?.roomId);
       if (!room) throw new Error(`Room not found: ${input?.roomId}`);
@@ -532,8 +411,7 @@ export default {
       if (!text) throw new Error('Message cannot be empty.');
       const msg: RoomMessage = {
         id: makeId('msg'),
-        sender: String(input?.sender || 'Human').trim() || 'Human',
-        role: String(input?.role || 'Moderator').trim() || 'Moderator',
+        sender: String(input?.sender || 'You').trim() || 'You',
         text,
         at: Date.now(),
         agreed: /^\s*\[AGREE\]/i.test(text),
@@ -595,14 +473,13 @@ export default {
         let agreedCount = 0;
         let activeCount = 0;
 
-        for (const participantId of current.participants) {
+        for (const seat of current.seats) {
           if (stopped) break;
           const latest = getRoom(roomId);
           if (!latest || latest.status !== 'open') break;
 
-          const prompt = buildPrompt(latest, participantId, prefs);
-          const reply = await callParticipant(latest, participantId, prompt, cwd, workspaceId);
-          const meta = PARTICIPANTS[participantId];
+          const prompt = buildPrompt(latest, seat, prefs);
+          const reply = await callWerkSeat(latest, seat, prompt, workspaceId);
           const agreed = !reply.error && /^\s*\[AGREE\]/i.test(reply.text);
 
           if (!reply.error) {
@@ -612,8 +489,8 @@ export default {
 
           const msg: RoomMessage = {
             id: makeId('msg'),
-            sender: meta.label,
-            role: meta.role,
+            sender: seat.label,
+            modelId: seat.modelId,
             text: reply.text,
             at: Date.now(),
             agreed,
@@ -642,6 +519,7 @@ export default {
               details: [
                 { label: 'Room', value: saved.id },
                 { label: 'Topic', value: saved.topic },
+                { label: 'Models', value: saved.seats.map((s) => s.label).join(', ') },
                 { label: 'Round', value: `${saved.round}/${saved.maxRounds}` },
                 { label: 'Status', value: saved.status },
                 { label: 'Consensus', value: consensus ? 'Yes' : 'No' },
@@ -674,20 +552,21 @@ export default {
         room.messages.length === 0
           ? '(No messages recorded yet.)'
           : room.messages
-              .map((m) => `### ${m.sender} (${m.role})${m.agreed ? ' [AGREE]' : ''}\n${m.text}`)
+              .map((m) => `### ${m.sender}${m.agreed ? ' [AGREE]' : ''}\n${m.text}`)
               .join('\n\n');
 
       return [
-        `Synthesize an actionable implementation plan from the following Council Room discussion.`,
+        `Synthesize a clear, actionable outcome from the following Council Room discussion.`,
         ``,
         `**Topic:** ${room.topic}`,
+        `**Models:** ${room.seats.map((s) => `${s.label} (${s.modelId})`).join(', ')}`,
         `**Rounds:** ${room.round}/${room.maxRounds} (${room.status})`,
         ``,
-        `## Council Transcript`,
+        `## Transcript`,
         transcript,
         ``,
         `## Deliverable`,
-        `Produce a clear, concrete plan with key architectural decisions, trade-offs resolved, open risks, and ordered next steps.`,
+        `Summarize the strongest arguments, key trade-offs, where the models converged or disagreed, and concrete next steps.`,
       ].join('\n');
     };
 
@@ -714,38 +593,36 @@ export default {
           ],
         },
       ],
-      example: 'Summarize the latest Council Room round and propose next steps.',
+      example: 'Summarize the latest Council Room round and highlight key disagreements.',
     });
     if (typeof unregTrigger === 'function') unregisterCallbacks.push(unregTrigger);
 
-    const unregBotPrompt = ctx.extendBotPrompt(() => [
-      'You have access to the Council Room mod tools (`mod:council-room`):',
-      '- `room_start` (topic, participants?, maxRounds?): open a multi-model sparring room with OpenRouter, local Claude CLI, and local Codex CLI.',
-      '- `room_post` (roomId, message, sender?): post steering context or questions into an active room.',
-      '- `room_round` (roomId): run one moderated sparring round across enabled external participants.',
-      '- `room_read` (roomId): read the full transcript and status of a room.',
-      '- `room_close` (roomId): close a room once enough signal has been gathered.',
-      'Use these tools when the user wants multiple models to debate a design, plan, or decision, then synthesize a clear recommendation.',
-    ].join('\n'));
+    const unregBotPrompt = ctx.extendBotPrompt(() =>
+      [
+        'You have access to the Council Room mod tools (`mod:council-room`):',
+        '- `room_start` (topic, models?, maxRounds?): open a multi-model sparring room with any Werk model IDs (e.g. Gemini Neon, Claude, GPT, Grok, DeepSeek).',
+        '- `room_post` (roomId, message, sender?): post steering context or follow-up questions into an active room.',
+        '- `room_round` (roomId): run one round where each seated model responds and challenges the others.',
+        '- `room_read` (roomId?): read the full transcript and status of a room (or list rooms).',
+        '- `room_close` (roomId): close a room once enough signal has been gathered.',
+        'Use these tools whenever the user wants multiple models to pressure-test an idea, product decision, or design.',
+      ].join('\n')
+    );
     if (typeof unregBotPrompt === 'function') unregisterCallbacks.push(unregBotPrompt);
 
     // --- Agent Tools (mod:council-room) ---
     ctx.tools.register({
       name: 'room_start',
-      description: 'Start a new Council Room multi-model sparring session.',
+      description: 'Start a new Council Room multi-model discussion with flexible Werk model seats.',
       inputSchema: {
         type: 'object',
         properties: {
-          topic: { type: 'string', description: 'Topic, question, or proposal to debate.' },
-          backend: {
-            type: 'string',
-            enum: ['werk', 'cli'],
-            description: 'Backend mode: "werk" reuses Werk configured models/keys, "cli" uses local CLIs + direct OpenRouter API.',
-          },
-          participants: {
+          topic: { type: 'string', description: 'Topic, idea, or decision to discuss.' },
+          models: {
             type: 'array',
-            items: { type: 'string', enum: ['openrouter', 'claude', 'codex'] },
-            description: 'Subset of participants to include (defaults to all three).',
+            items: { type: 'string' },
+            description:
+              'Optional list of 1-6 Werk model IDs (e.g. ["openrouter/google/gemini-4-neon", "claude-subscription/claude-sonnet-5-6", "openrouter/x-ai/grok-4.7"]). Uses default seats if omitted.',
           },
           maxRounds: {
             type: 'number',
@@ -768,7 +645,7 @@ export default {
         properties: {
           roomId: { type: 'string', description: 'Council Room ID.' },
           message: { type: 'string', description: 'Message content to post.' },
-          sender: { type: 'string', description: 'Optional sender label (default: Agent).' },
+          sender: { type: 'string', description: 'Optional sender label (default: You).' },
         },
         required: ['roomId', 'message'],
       },
@@ -777,7 +654,6 @@ export default {
           roomId: args?.roomId,
           message: args?.message,
           sender: args?.sender || 'Agent',
-          role: 'Participant',
         });
         return { ok: true, roomId: res.room.id, message: res.message };
       },
@@ -785,8 +661,7 @@ export default {
 
     ctx.tools.register({
       name: 'room_round',
-      description:
-        'Run one moderated sparring round across enabled participants (OpenRouter, Claude CLI, Codex CLI) in a Council Room.',
+      description: 'Run one sparring round across all seated models in a Council Room.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -828,7 +703,7 @@ export default {
               status: r.status,
               round: r.round,
               maxRounds: r.maxRounds,
-              participants: r.participants,
+              seats: r.seats.map((s) => s.label),
               messageCount: r.messages.length,
               updatedAt: r.updatedAt,
             })),
@@ -859,20 +734,12 @@ export default {
     // --- RPC Handlers ---
     ctx.rpc.handle('getState', async () => {
       const settings = getSettings();
-      const [claudeReady, codexReady] = await Promise.all([
-        isBinaryAvailable(settings.claudeBin),
-        isBinaryAvailable(settings.codexBin),
-      ]);
       return {
         rooms: listRoomsSorted(),
-        status: {
-          werk: typeof ctx.threads?.create === 'function',
-          openrouter: Boolean(ctx.secrets.has('OPENROUTER_API_KEY')),
-          claude: claudeReady,
-          codex: codexReady,
-        },
         settings,
-        participants: PARTICIPANTS,
+        presets: PRESET_MODELS,
+        defaultSeats: parseDefaultModels(settings.defaultModels),
+        werkReady: typeof ctx.threads?.create === 'function',
       };
     });
 
@@ -885,8 +752,7 @@ export default {
       const res = postMessage({
         roomId: payload?.roomId,
         message: payload?.message,
-        sender: payload?.sender || 'Human',
-        role: payload?.role || 'Moderator',
+        sender: payload?.sender || 'You',
       });
       return { ok: true, room: res.room, message: res.message };
     });
@@ -907,7 +773,6 @@ export default {
         return { ok: true, started: true, ...res };
       }
 
-      // Run in background so UI RPC returns immediately within the 30s RPC timeout
       void runRoundInternal(roomId, payload?.workspacePath, payload?.workspaceId).catch((err) => {
         ctx.log.error('Council round failed', err);
         ctx.emit('room:error', { roomId, error: err?.message || String(err) });
@@ -928,15 +793,14 @@ export default {
 
     ctx.rpc.handle('deleteRoom', async (payload: any) => {
       const deleted = deleteRoom(payload?.roomId);
-      return { ok: deleted, deletedId: payload?.roomId };
+      return { ok: deleted };
     });
 
     ctx.rpc.handle('draftPlan', async (payload: any) => {
       const room = getRoom(payload?.roomId);
       if (!room) throw new Error(`Room not found: ${payload?.roomId}`);
-      const prompt = buildDraftPrompt(room);
       ctx.threads.draft({
-        prompt,
+        prompt: buildDraftPrompt(room),
         threadId: payload?.threadId || undefined,
         workspaceId: payload?.workspaceId || undefined,
       });

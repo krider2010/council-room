@@ -1,24 +1,26 @@
 (() => {
   const api = window.n8nWerkMod;
+  const MAX_SEATS = 6;
+
   const state = {
     rooms: [],
     selectedRoomId: null,
-    status: { werk: true, openrouter: false, claude: false, codex: false },
-    settings: { defaultBackend: 'werk', maxRounds: 3 },
+    settings: { maxRounds: 3 },
+    presets: [],
+    draftSeats: [],
     showNewForm: false,
   };
 
   const els = {
-    statusRow: document.getElementById('statusRow'),
     roomSelect: document.getElementById('roomSelect'),
     toggleNewBtn: document.getElementById('toggleNewBtn'),
     newRoomCard: document.getElementById('newRoomCard'),
     newRoomForm: document.getElementById('newRoomForm'),
     topicInput: document.getElementById('topicInput'),
-    backendSelect: document.getElementById('backendSelect'),
-    openrouterSub: document.getElementById('openrouterSub'),
-    claudeSub: document.getElementById('claudeSub'),
-    codexSub: document.getElementById('codexSub'),
+    seatList: document.getElementById('seatList'),
+    presetRow: document.getElementById('presetRow'),
+    customModelInput: document.getElementById('customModelInput'),
+    addCustomBtn: document.getElementById('addCustomBtn'),
     maxRoundsInput: document.getElementById('maxRoundsInput'),
     cancelNewBtn: document.getElementById('cancelNewBtn'),
     errorBanner: document.getElementById('errorBanner'),
@@ -26,7 +28,7 @@
     roomTopic: document.getElementById('roomTopic'),
     roomStatusBadge: document.getElementById('roomStatusBadge'),
     roomRoundInfo: document.getElementById('roomRoundInfo'),
-    roomParticipants: document.getElementById('roomParticipants'),
+    roomSeats: document.getElementById('roomSeats'),
     transcript: document.getElementById('transcript'),
     steerForm: document.getElementById('steerForm'),
     steerInput: document.getElementById('steerInput'),
@@ -57,6 +59,13 @@
     }
   }
 
+  function labelFromModelId(modelId) {
+    const preset = state.presets.find((p) => p.modelId === modelId);
+    if (preset) return preset.label;
+    const last = String(modelId || '').split('/').pop() || modelId;
+    return last.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()).trim() || modelId;
+  }
+
   function getSelectedRoom() {
     return state.rooms.find((r) => r.id === state.selectedRoomId) || null;
   }
@@ -75,22 +84,73 @@
     }
   }
 
-  function renderStatus() {
-    const items = [
-      { label: 'Werk Models', ok: state.status.werk, okText: 'Ready', badText: 'Unavailable' },
-      { label: 'Claude CLI', ok: state.status.claude, okText: 'Ready', badText: 'Missing' },
-      { label: 'Codex CLI', ok: state.status.codex, okText: 'Ready', badText: 'Missing' },
-      { label: 'OpenRouter API', ok: state.status.openrouter, okText: 'Key set', badText: 'No key' },
-    ];
-    els.statusRow.innerHTML = '';
-    for (const item of items) {
-      const span = document.createElement('span');
-      span.className = `cr-badge ${item.ok ? 'cr-badge-ok' : 'cr-badge-warn'}`;
-      const dot = document.createElement('span');
-      dot.className = 'cr-dot';
-      span.appendChild(dot);
-      span.appendChild(document.createTextNode(`${item.label}: ${item.ok ? item.okText : item.badText}`));
-      els.statusRow.appendChild(span);
+  function addDraftSeat(modelId, label) {
+    const trimmed = String(modelId || '').trim();
+    if (!trimmed) return;
+    if (state.draftSeats.length >= MAX_SEATS) {
+      showError(`Maximum ${MAX_SEATS} seats per room.`);
+      return;
+    }
+    if (state.draftSeats.some((s) => s.modelId === trimmed)) return;
+    showError('');
+    state.draftSeats.push({
+      modelId: trimmed,
+      label: label || labelFromModelId(trimmed),
+    });
+    renderSeatPicker();
+  }
+
+  function removeDraftSeat(modelId) {
+    state.draftSeats = state.draftSeats.filter((s) => s.modelId !== modelId);
+    renderSeatPicker();
+  }
+
+  function renderSeatPicker() {
+    els.seatList.innerHTML = '';
+    if (state.draftSeats.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'cr-muted';
+      empty.textContent = 'Pick at least one model below.';
+      els.seatList.appendChild(empty);
+    } else {
+      for (const seat of state.draftSeats) {
+        const row = document.createElement('div');
+        row.className = 'cr-seat-row';
+
+        const info = document.createElement('div');
+        info.className = 'cr-seat-info';
+        const lbl = document.createElement('span');
+        lbl.className = 'cr-seat-label';
+        lbl.textContent = seat.label;
+        const idEl = document.createElement('span');
+        idEl.className = 'cr-seat-id';
+        idEl.textContent = seat.modelId;
+        info.appendChild(lbl);
+        info.appendChild(idEl);
+
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.className = 'cr-seat-remove';
+        removeBtn.title = `Remove ${seat.label}`;
+        removeBtn.textContent = '×';
+        removeBtn.addEventListener('click', () => removeDraftSeat(seat.modelId));
+
+        row.appendChild(info);
+        row.appendChild(removeBtn);
+        els.seatList.appendChild(row);
+      }
+    }
+
+    els.presetRow.innerHTML = '';
+    for (const preset of state.presets) {
+      const already = state.draftSeats.some((s) => s.modelId === preset.modelId);
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'cr-preset-chip';
+      chip.textContent = already ? `✓ ${preset.label}` : `+ ${preset.label}`;
+      chip.disabled = already || state.draftSeats.length >= MAX_SEATS;
+      chip.addEventListener('click', () => addDraftSeat(preset.modelId, preset.label));
+      els.presetRow.appendChild(chip);
     }
   }
 
@@ -108,26 +168,18 @@
     for (const room of state.rooms) {
       const opt = document.createElement('option');
       opt.value = room.id;
-      const prefix = room.running ? '[Running] ' : room.status === 'closed' ? '[Closed] ' : '';
+      const prefix = room.running ? '● ' : room.status === 'closed' ? '✓ ' : '';
       opt.textContent = `${prefix}${room.topic}`;
       if (room.id === state.selectedRoomId) opt.selected = true;
       els.roomSelect.appendChild(opt);
     }
   }
 
-  function senderClass(msg) {
-    if (msg.error) return 'cr-msg-error';
-    const s = String(msg.sender || '').toLowerCase();
-    if (s.includes('openrouter')) return 'cr-msg-openrouter';
-    if (s.includes('claude')) return 'cr-msg-claude';
-    if (s.includes('codex')) return 'cr-msg-codex';
-    return 'cr-msg-human';
-  }
-
   function renderRoomView() {
-    const room = getSelectedRoom();
     els.newRoomCard.hidden = !state.showNewForm;
+    if (state.showNewForm) renderSeatPicker();
 
+    const room = getSelectedRoom();
     if (!room) {
       els.roomView.hidden = true;
       els.emptyState.hidden = state.showNewForm;
@@ -139,21 +191,22 @@
 
     els.roomTopic.textContent = room.topic;
     els.roomStatusBadge.textContent = room.running
-      ? 'Running round...'
+      ? 'Running…'
       : room.status === 'open'
         ? 'Open'
         : 'Closed';
-    els.roomStatusBadge.className = `cr-badge ${
+    els.roomStatusBadge.className = `werk-badge ${
       room.running ? 'cr-badge-info' : room.status === 'open' ? 'cr-badge-ok' : ''
     }`;
+    els.roomRoundInfo.textContent = `Round ${room.round}/${room.maxRounds}`;
 
-    els.roomRoundInfo.textContent = `Round ${room.round} / ${room.maxRounds}`;
-    els.roomParticipants.innerHTML = '';
-    for (const p of room.participants || []) {
+    els.roomSeats.innerHTML = '';
+    for (const seat of room.seats || []) {
       const badge = document.createElement('span');
       badge.className = 'cr-badge';
-      badge.textContent = p;
-      els.roomParticipants.appendChild(badge);
+      badge.title = seat.modelId;
+      badge.textContent = seat.label;
+      els.roomSeats.appendChild(badge);
     }
 
     els.transcript.innerHTML = '';
@@ -161,12 +214,13 @@
       const empty = document.createElement('div');
       empty.className = 'cr-muted';
       empty.style.padding = '12px 4px';
-      empty.textContent = 'No messages yet. Post context below or click "Run Round" to start sparring.';
+      empty.textContent = 'No messages yet. Add context below or click "Run Round" to start.';
       els.transcript.appendChild(empty);
     } else {
       for (const msg of room.messages) {
         const card = document.createElement('article');
-        card.className = `cr-msg ${senderClass(msg)}`;
+        const cls = msg.error ? 'cr-msg-error' : !msg.modelId ? 'cr-msg-human' : '';
+        card.className = `cr-msg ${cls}`.trim();
 
         const head = document.createElement('div');
         head.className = 'cr-msg-head';
@@ -174,13 +228,6 @@
         const senderWrap = document.createElement('div');
         senderWrap.className = 'cr-msg-sender';
         senderWrap.appendChild(document.createTextNode(msg.sender || 'Unknown'));
-
-        if (msg.role) {
-          const roleBadge = document.createElement('span');
-          roleBadge.className = 'cr-badge';
-          roleBadge.textContent = msg.role;
-          senderWrap.appendChild(roleBadge);
-        }
 
         if (msg.agreed) {
           const agreeBadge = document.createElement('span');
@@ -214,7 +261,6 @@
   }
 
   function render() {
-    renderStatus();
     renderRoomSelect();
     renderRoomView();
   }
@@ -224,15 +270,17 @@
       showError('');
       const data = await api.rpc('getState');
       state.rooms = Array.isArray(data.rooms) ? data.rooms : [];
-      state.status = data.status || state.status;
       state.settings = data.settings || state.settings;
+      state.presets = Array.isArray(data.presets) ? data.presets : [];
+      if (state.draftSeats.length === 0 && Array.isArray(data.defaultSeats)) {
+        state.draftSeats = data.defaultSeats.map((s) => ({
+          modelId: s.modelId,
+          label: s.label,
+        }));
+      }
       if (state.settings.maxRounds) {
         els.maxRoundsInput.value = String(state.settings.maxRounds);
       }
-      if (state.settings.defaultBackend && els.backendSelect) {
-        els.backendSelect.value = state.settings.defaultBackend;
-      }
-      updateParticipantHints();
       if (!state.selectedRoomId || !state.rooms.some((r) => r.id === state.selectedRoomId)) {
         state.selectedRoomId = state.rooms[0]?.id || null;
       }
@@ -259,20 +307,19 @@
     render();
   });
 
-  function updateParticipantHints() {
-    const mode = els.backendSelect?.value || state.settings.defaultBackend || 'werk';
-    if (mode === 'werk') {
-      if (els.openrouterSub) els.openrouterSub.textContent = `(Architect · ${state.settings.werkOpenrouterModel || 'Werk OpenRouter'})`;
-      if (els.claudeSub) els.claudeSub.textContent = `(Critic · ${state.settings.werkClaudeModel || 'Werk Claude'})`;
-      if (els.codexSub) els.codexSub.textContent = `(Devil's Advocate · ${state.settings.werkCodexModel || 'Werk GPT'})`;
-    } else {
-      if (els.openrouterSub) els.openrouterSub.textContent = `(Architect · ${state.settings.openrouterModel || 'OpenRouter API'})`;
-      if (els.claudeSub) els.claudeSub.textContent = `(Critic · ${state.settings.claudeBin || 'claude'} CLI)`;
-      if (els.codexSub) els.codexSub.textContent = `(Devil's Advocate · ${state.settings.codexBin || 'codex'} CLI)`;
-    }
-  }
+  els.addCustomBtn.addEventListener('click', () => {
+    const val = els.customModelInput.value.trim();
+    if (!val) return;
+    addDraftSeat(val);
+    els.customModelInput.value = '';
+  });
 
-  els.backendSelect?.addEventListener('change', updateParticipantHints);
+  els.customModelInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      els.addCustomBtn.click();
+    }
+  });
 
   els.roomSelect.addEventListener('change', () => {
     state.selectedRoomId = els.roomSelect.value || null;
@@ -284,17 +331,16 @@
     showError('');
     const topic = els.topicInput.value.trim();
     if (!topic) return;
-    const checked = Array.from(
-      els.newRoomForm.querySelectorAll('input[name="participant"]:checked')
-    ).map((el) => el.value);
+    if (state.draftSeats.length === 0) {
+      showError('Select at least one model seat.');
+      return;
+    }
     const maxRounds = Number(els.maxRoundsInput.value) || 3;
 
     try {
-      const backend = els.backendSelect?.value || state.settings.defaultBackend || 'werk';
       const res = await api.rpc('createRoom', {
         topic,
-        backend,
-        participants: checked.length > 0 ? checked : ['openrouter', 'claude', 'codex'],
+        seats: state.draftSeats,
         maxRounds,
       });
       els.topicInput.value = '';
@@ -319,8 +365,7 @@
       const res = await api.rpc('postMessage', {
         roomId: room.id,
         message: text,
-        sender: 'Human',
-        role: 'Moderator',
+        sender: 'You',
       });
       els.steerInput.value = '';
       if (res?.room) upsertRoom(res.room);
@@ -337,6 +382,7 @@
     try {
       const res = await api.rpc('runRound', {
         roomId: room.id,
+        workspaceId: api.context?.workspaceId,
         workspacePath: api.context?.workspacePath,
       });
       if (res?.room) upsertRoom(res.room);

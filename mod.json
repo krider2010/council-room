@@ -1,7 +1,7 @@
 {
   "id": "council-room",
   "name": "Council Room",
-  "description": "Shared sparring room where OpenRouter models, local Claude Code CLI, local Codex CLI, and n8n Werk threads/bots debate and converge on plans.",
+  "description": "Flexible multi-model sparring room powered by n8n Werk's configured models (Gemini Neon, Claude, GPT, Grok, DeepSeek, and more).",
   "icon": "messages-square",
   "group": "AI",
   "host": "host.ts",
@@ -12,93 +12,32 @@
     "bots.read",
     "bots.prompt",
     "bots.triggers",
-    "threads.draft",
-    "network",
     "threads.create",
     "threads.deliver",
-    "threads.events"
-  ],
-  "secrets": [
-    {
-      "key": "OPENROUTER_API_KEY",
-      "label": "OpenRouter API key",
-      "placeholder": "sk-or-v1-...",
-      "required": false
-    }
+    "threads.events",
+    "threads.draft"
   ],
   "settings": [
     {
-      "key": "defaultBackend",
-      "label": "Default backend",
-      "type": "select",
-      "default": "werk",
-      "options": [
-        {
-          "value": "werk",
-          "label": "Werk Models (reuses Werk keys & subscriptions)"
-        },
-        {
-          "value": "cli",
-          "label": "Local CLIs + Direct OpenRouter API"
-        }
-      ],
-      "description": "Choose whether new Council Rooms run on n8n Werk model threads or local CLIs."
-    },
-    {
-      "key": "werkOpenrouterModel",
-      "label": "Werk model: OpenRouter slot",
+      "key": "defaultModels",
+      "label": "Default model seats",
       "type": "string",
-      "default": "openrouter/google/gemini-4-neon",
-      "description": "Werk model ID for the Architect slot in Werk Models mode (e.g. openrouter/google/gemini-4-neon or openrouter/openrouter/auto)."
-    },
-    {
-      "key": "werkClaudeModel",
-      "label": "Werk model: Claude slot",
-      "type": "string",
-      "default": "claude-subscription/claude-sonnet-5-6",
-      "description": "Werk model ID for the Pragmatic Critic slot in Werk Models mode."
-    },
-    {
-      "key": "werkCodexModel",
-      "label": "Werk model: Codex/OpenAI slot",
-      "type": "string",
-      "default": "chatgpt-subscription/gpt-6.3-astra",
-      "description": "Werk model ID for the Devil's Advocate slot in Werk Models mode."
-    },
-    {
-      "key": "openrouterModel",
-      "label": "Direct OpenRouter model (CLI mode)",
-      "type": "string",
-      "default": "anthropic/claude-sonnet-4",
-      "description": "OpenRouter model slug used when calling OpenRouter directly in CLI mode (requires OPENROUTER_API_KEY above)."
-    },
-    {
-      "key": "claudeBin",
-      "label": "Claude CLI binary (CLI mode)",
-      "type": "string",
-      "default": "claude",
-      "description": "Executable name or full path for the local Claude Code CLI."
-    },
-    {
-      "key": "codexBin",
-      "label": "Codex CLI binary (CLI mode)",
-      "type": "string",
-      "default": "codex",
-      "description": "Executable name or full path for the local Codex CLI."
+      "default": "openrouter/google/gemini-4-neon, claude-subscription/claude-sonnet-5-6, chatgpt-subscription/gpt-6.3-astra",
+      "description": "Comma-separated Werk model IDs pre-selected when starting a new Council Room."
     },
     {
       "key": "maxRounds",
       "label": "Default max rounds",
       "type": "number",
       "default": 3,
-      "description": "Default maximum number of sparring rounds per room."
+      "description": "Default maximum number of sparring rounds per room (1-10)."
     },
     {
       "key": "preferencesFile",
       "label": "Preferences file",
       "type": "string",
       "default": "PREFERENCES.md",
-      "description": "Optional workspace-relative markdown file injected into model prompts when present."
+      "description": "Optional workspace-relative markdown file injected into prompts when present."
     }
   ]
 }

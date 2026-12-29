@@ -9,7 +9,6 @@
   <body>
     <div class="cr-app">
       <header class="cr-header">
-        <div class="cr-status-row" id="statusRow" aria-label="Bridge status"></div>
         <div class="cr-room-bar">
           <select id="roomSelect" class="werk-select cr-room-select" aria-label="Select room"></select>
           <button id="toggleNewBtn" type="button" class="werk-btn werk-btn-primary">
@@ -20,42 +19,33 @@
       </header>
 
       <section id="newRoomCard" class="werk-card cr-new-card" hidden>
-        <div class="cr-card-title">Start a New Council Room</div>
+        <div class="cr-card-title">New Council Room</div>
         <form id="newRoomForm" class="cr-form">
           <label class="cr-field">
-            <span class="cr-label">Topic</span>
+            <span class="cr-label">Topic or idea</span>
             <input
               id="topicInput"
               type="text"
               class="werk-input"
-              placeholder="e.g. Should we split auth into its own service?"
+              placeholder="e.g. How should we position our new pricing tier?"
               required
             />
           </label>
 
-          <label class="cr-field">
-            <span class="cr-label">Backend</span>
-            <select id="backendSelect" class="werk-select">
-              <option value="werk">Werk Models (uses Werk keys &amp; subscriptions)</option>
-              <option value="cli">Local CLIs + Direct OpenRouter API</option>
-            </select>
-          </label>
-
           <div class="cr-field">
-            <span class="cr-label">Participants</span>
-            <div class="cr-checks">
-              <label class="cr-check">
-                <input type="checkbox" name="participant" value="openrouter" checked />
-                <span>OpenRouter <small class="cr-muted" id="openrouterSub">(Architect)</small></span>
-              </label>
-              <label class="cr-check">
-                <input type="checkbox" name="participant" value="claude" checked />
-                <span>Claude <small class="cr-muted" id="claudeSub">(Pragmatic Critic)</small></span>
-              </label>
-              <label class="cr-check">
-                <input type="checkbox" name="participant" value="codex" checked />
-                <span>Codex / GPT <small class="cr-muted" id="codexSub">(Devil's Advocate)</small></span>
-              </label>
+            <span class="cr-label">Model seats <small class="cr-muted">(1–6 Werk models)</small></span>
+            <div id="seatList" class="cr-seat-list"></div>
+
+            <div class="cr-preset-row" id="presetRow"></div>
+
+            <div class="cr-custom-seat">
+              <input
+                id="customModelInput"
+                type="text"
+                class="werk-input cr-custom-input"
+                placeholder="Add any Werk model ID (e.g. openrouter/x-ai/grok-4.7)"
+              />
+              <button id="addCustomBtn" type="button" class="werk-btn">Add</button>
             </div>
           </div>
 
@@ -81,7 +71,7 @@
           </div>
           <div class="cr-room-meta-sub">
             <span id="roomRoundInfo" class="cr-muted"></span>
-            <span id="roomParticipants" class="cr-participants"></span>
+            <span id="roomSeats" class="cr-participants"></span>
           </div>
         </div>
 
@@ -93,7 +83,7 @@
               id="steerInput"
               class="werk-textarea cr-steer-input"
               rows="2"
-              placeholder="Steer the discussion or inject context..."
+              placeholder="Steer the discussion or add context..."
             ></textarea>
             <button id="postBtn" type="submit" class="werk-btn">Post</button>
           </form>
@@ -105,7 +95,7 @@
             </button>
             <button id="draftBtn" type="button" class="werk-btn">
               <werk-icon name="file-text" size="14"></werk-icon>
-              <span>Draft Plan</span>
+              <span>Synthesize</span>
             </button>
             <button id="closeBtn" type="button" class="werk-btn werk-btn-ghost">Close</button>
             <button id="deleteBtn" type="button" class="werk-btn werk-btn-danger" title="Delete room">
@@ -119,7 +109,7 @@
         <werk-icon name="messages-square" size="28"></werk-icon>
         <div class="cr-empty-title">No Council Rooms yet</div>
         <p class="cr-empty-desc">
-          Start a room to let OpenRouter, Claude CLI, and Codex CLI spar on a design or plan.
+          Pick any models in Werk and let them challenge each other on a product idea, strategy, or design.
         </p>
         <button id="emptyNewBtn" type="button" class="werk-btn werk-btn-primary">
           Start First Room

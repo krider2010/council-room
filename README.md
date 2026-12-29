@@ -1,37 +1,18 @@
 # Council Room (n8n Werk Mod)
 
-A clean n8n Werk mod that convenes a shared multi-model sparring room where **OpenRouter**, local **Claude Code CLI** (`claude`), local **Codex CLI** (`codex`), and **n8n Werk threads/bots** debate a topic across moderated rounds and converge on an actionable plan.
+A flexible multi-model sparring room inside n8n Werk. Pick any 1–6 models you already have configured in Werk (Gemini Neon, Claude, GPT, Grok, DeepSeek, and more) and let them challenge each other on any topic: product ideas, strategy, architecture, or code.
 
 ## Features
 
-- **Three external bridges** with distinct roles:
-  - **OpenRouter** (`Architect`) — system architecture, boundaries, and trade-offs.
-  - **Claude CLI** (`Pragmatic Critic`) — implementation feasibility, edge cases, and workspace ergonomics.
-  - **Codex CLI** (`Devil's Advocate`) — hidden assumptions, failure modes, and simpler alternatives.
-- **Turn moderator**: injects shared transcript + optional workspace `PREFERENCES.md` + `[AGREE]` early-stop consensus rule.
-- **Sidebar panel (`Council`)**: available in both thread and bot surfaces with live transcript updates, bridge status badges, human steering input, `Run Round`, `Draft Plan`, and room lifecycle controls.
-- **First-class agent tools (`mod:council-room`)**: `room_start`, `room_post`, `room_round`, `room_read`, `room_close`.
-- **Bot integration**: injects tool guidance via `extendBotPrompt` and emits a `round_complete` bot trigger.
+- **Flexible Werk model seats:** No local CLIs or duplicate API keys required. Reuses the provider keys and subscriptions already configured in n8n Werk.
+- **Unscripted sparring:** No prescriptive roles. Each seated model engages directly with the other participants' points, challenges weak assumptions, and stops early when all models begin with `[AGREE]`.
+- **Optional preferences:** Automatically injects `PREFERENCES.md` from your active workspace if present.
+- **Sidebar panel & bot tools:** Available in both regular threads and bot chats, plus `mod:council-room` tools (`room_start`, `room_post`, `room_round`, `room_read`, `room_close`) and a `round_complete` bot trigger.
+- **Synthesize to thread:** One click drafts the transcript into a new Werk thread to turn the discussion into an action plan.
 
 ## Installation
 
-Copy this folder into your n8n Werk user mods directory:
-
-```bash
-# macOS
-cp -R council-room "$HOME/Library/Application Support/n8n Werk/mods/council-room"
-```
-
-Then reload mods in n8n Werk (**Settings → Mods → Reload**).
-
-## Configuration
-
-In **Settings → Mods → Council Room**:
-
-- **Secret**: `OPENROUTER_API_KEY` (optional — required only for the OpenRouter participant).
-- **Settings**:
-  - `openrouterModel` (default: `anthropic/claude-sonnet-4`)
-  - `claudeBin` (default: `claude`)
-  - `codexBin` (default: `codex`)
-  - `maxRounds` (default: `3`)
-  - `preferencesFile` (default: `PREFERENCES.md`)
+1. Copy or symlink this folder into your n8n Werk user mods directory:
+   - macOS: `~/Library/Application Support/n8n Werk/mods/council-room`
+2. Or download `council-room.werkmod` from GitHub Releases / Actions artifacts.
+3. Configure default model seats in **Settings → Mods → Council Room**.
