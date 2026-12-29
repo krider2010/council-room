@@ -36,7 +36,7 @@
       "key": "preferencesFile",
       "label": "Preferences file",
       "type": "string",
-      "default": "PREFERENCES.md",
+      "default": "COUNCIL-PREFERENCES.md",
       "description": "Optional workspace-relative markdown file injected into prompts when present."
     }
   ]

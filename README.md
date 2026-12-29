@@ -6,7 +6,7 @@ A flexible multi-model sparring room inside n8n Werk. Pick any 1–6 models you 
 
 - **Flexible Werk model seats:** No local CLIs or duplicate API keys required. Reuses the provider keys and subscriptions already configured in n8n Werk.
 - **Unscripted sparring:** No prescriptive roles. Each seated model engages directly with the other participants' points, challenges weak assumptions, and stops early when all models begin with `[AGREE]`.
-- **Optional preferences:** Automatically injects `PREFERENCES.md` from your active workspace if present.
+- **Optional preferences:** Automatically injects `COUNCIL-PREFERENCES.md` from your active workspace if present.
 - **Sidebar panel & bot tools:** Available in both regular threads and bot chats, plus `mod:council-room` tools (`room_start`, `room_post`, `room_round`, `room_read`, `room_close`) and a `round_complete` bot trigger.
 - **Synthesize to thread:** One click drafts the transcript into a new Werk thread to turn the discussion into an action plan.
 

@@ -144,7 +144,7 @@ export default {
     const getSettings = () => ({
       defaultModels: String(ctx.settings.get('defaultModels') || DEFAULT_MODELS_CSV),
       maxRounds: clampRounds(ctx.settings.get('maxRounds'), 3),
-      preferencesFile: String(ctx.settings.get('preferencesFile') || 'PREFERENCES.md'),
+      preferencesFile: String(ctx.settings.get('preferencesFile') || 'COUNCIL-PREFERENCES.md'),
     });
 
     const loadRooms = (): Record<string, Room> => {
