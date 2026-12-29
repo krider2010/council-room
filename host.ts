@@ -307,10 +307,21 @@ function normalizeSeats(input: unknown, fallbackCsv: string): Seat[] {
   return seats.length > 0 ? seats : parseDefaultModels(fallbackCsv);
 }
 
-function clampRounds(val: unknown, fallback: number): number {
+const MAX_INITIAL_ROUNDS = 10;
+const MAX_AUTO_RUN_BURST = 10;
+
+function clampInitialRounds(val: unknown, fallback: number): number {
   const n = Number(val);
-  if (!Number.isFinite(n) || n < 1) return Math.max(1, Math.min(15, Math.round(fallback || 3)));
-  return Math.max(1, Math.min(15, Math.round(n)));
+  const fb = Math.max(1, Math.min(MAX_INITIAL_ROUNDS, Math.round(fallback || 3)));
+  if (!Number.isFinite(n) || n < 1) return fb;
+  return Math.max(1, Math.min(MAX_INITIAL_ROUNDS, Math.round(n)));
+}
+
+function normalizeRounds(val: unknown, fallback: number): number {
+  const n = Number(val);
+  const fb = Math.max(1, Math.round(fallback || 3));
+  if (!Number.isFinite(n) || n < 1) return fb;
+  return Math.max(1, Math.round(n));
 }
 
 function normalizePositionKey(pos: string): string {
@@ -817,7 +828,7 @@ export default {
 
     const getSettings = () => ({
       defaultModels: String(ctx.settings.get('defaultModels') || DEFAULT_MODELS_CSV),
-      maxRounds: clampRounds(ctx.settings.get('maxRounds'), 3),
+      maxRounds: clampInitialRounds(ctx.settings.get('maxRounds'), 3),
       preferencesFile: String(ctx.settings.get('preferencesFile') || 'COUNCIL-PREFERENCES.md'),
       defaultWorkspace: String(ctx.settings.get('defaultWorkspace') || '').trim(),
     });
@@ -920,7 +931,7 @@ export default {
         topic: r.topic || 'Untitled',
         status: r.status === 'closed' ? 'closed' : 'open',
         round: Number(r.round || 0),
-        maxRounds: clampRounds(r.maxRounds, 3),
+        maxRounds: normalizeRounds(r.maxRounds, 3),
         mode,
         options: normalizeOptions(r.options, mode),
         accessMode: normalizeAccessMode(r.accessMode),
@@ -1445,7 +1456,7 @@ export default {
         topic,
         status: 'open',
         round: 0,
-        maxRounds: clampRounds(input?.maxRounds, settings.maxRounds),
+        maxRounds: clampInitialRounds(input?.maxRounds, settings.maxRounds),
         mode,
         options: normalizeOptions(input?.options, mode),
         accessMode,
@@ -1487,7 +1498,7 @@ export default {
         room.status = 'open';
       }
       if (room.round >= room.maxRounds) {
-        room.maxRounds = clampRounds(room.round + 1, room.round + 1);
+        room.maxRounds = normalizeRounds(room.round + 1, room.round + 1);
       }
       // Stage 2 safeguard: reset stability baseline after any user intervention
       room.stabilityResetAtRound = room.round;
@@ -1507,7 +1518,7 @@ export default {
       if (!room) throw new Error(`Room not found: ${roomId}`);
       room.status = 'open';
       if (room.round >= room.maxRounds) {
-        room.maxRounds = clampRounds(room.round + 2, room.round + 2);
+        room.maxRounds = normalizeRounds(room.round + 2, room.round + 2);
       }
       return saveRoom(room);
     };
@@ -1517,7 +1528,7 @@ export default {
       if (!room) throw new Error(`Room not found: ${roomId}`);
       const delta = Math.max(1, Math.min(5, Math.round(Number(addRounds) || 1)));
       room.status = 'open';
-      room.maxRounds = clampRounds(Math.max(room.maxRounds, room.round) + delta, room.round + delta);
+      room.maxRounds = normalizeRounds(Math.max(room.maxRounds, room.round) + delta, room.round + delta);
       room.stabilityResetAtRound = room.round;
       return saveRoom(room);
     };
@@ -1714,11 +1725,13 @@ export default {
       let lastRoom = initial;
 
       try {
+        let roundsThisBurst = 0;
         do {
           const res = await executeOneRound(roomId, workspaceId, ctrl);
+          roundsThisBurst += 1;
           lastRoom = res.room;
           allAdded.push(...res.addedMessages);
-          if (!autoLoop || res.shouldStopAuto || stopped || ctrl.aborted) {
+          if (!autoLoop || res.shouldStopAuto || stopped || ctrl.aborted || roundsThisBurst >= MAX_AUTO_RUN_BURST) {
             break;
           }
         } while (lastRoom.status === 'open' && lastRoom.round < lastRoom.maxRounds);

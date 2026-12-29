@@ -28,7 +28,7 @@ jobs:
       - name: Build .werkmod bundle
         run: |
           mkdir -p dist
-          zip -r dist/council-room.werkmod mod.json host.ts panel.html styles.css app.js
+          zip -r dist/council-room.werkmod mod.json host.ts panel.html styles.css app.js LICENSE
           ls -lh dist/council-room.werkmod
 
       - name: Upload workflow artifact
